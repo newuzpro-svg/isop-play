@@ -1,0 +1,249 @@
+<!DOCTYPE html>
+<html lang="uz">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="theme-color" content="#090a0f" />
+  <title>HDRezka Cinema</title>
+  <script src="https://telegram.org/js/telegram-web-app.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/hls.js@1.5.18/dist/hls.min.js"></script>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div id="app">
+    <!-- Top Header -->
+    <header class="topbar" id="topbar">
+      <div class="topbar-brand">
+        <span class="brand-dot"></span>
+        <span class="brand-name">HDRezka <small>Cinema</small></span>
+      </div>
+      <div class="topbar-actions">
+        <button class="icon-btn" id="btn-refresh" aria-label="Yangilash" title="Yangilash">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/>
+          </svg>
+        </button>
+      </div>
+    </header>
+
+    <!-- Search Bar (visible in search mode or toggled) -->
+    <div class="search-bar" id="search-bar">
+      <div class="search-input-wrap">
+        <svg class="search-icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/>
+        </svg>
+        <input id="search-input" type="search" placeholder="Kino yoki serial qidiring..." enterkeyhint="search" autocomplete="off" />
+        <button id="search-clear" class="search-clear hidden" aria-label="Tozalash">✕</button>
+      </div>
+    </div>
+
+    <!-- Main Catalog View -->
+    <main id="catalog-view" class="main-view">
+      <!-- Continue Watching Strip -->
+      <section id="continue-section" class="continue-section hidden">
+        <div class="section-head">
+          <h2>Davom ettirish</h2>
+          <button id="btn-clear-history" class="text-btn">Tozalash</button>
+        </div>
+        <div id="continue-list" class="continue-scroll"></div>
+      </section>
+
+      <!-- Category Title -->
+      <div class="section-head">
+        <h2 id="section-title">🆕 Yangi kinolar</h2>
+        <span id="section-count" class="count-pill"></span>
+      </div>
+
+      <!-- Movie Grid -->
+      <div id="movie-grid" class="movie-grid"></div>
+
+      <!-- Loading / Empty / Load More -->
+      <div id="catalog-loader" class="loader-wrap hidden">
+        <div class="spinner"></div>
+        <span>Yuklanmoqda...</span>
+      </div>
+
+      <div id="catalog-empty" class="empty-state hidden">
+        <div class="empty-emoji">🎬</div>
+        <p id="empty-text">Hech narsa topilmadi</p>
+      </div>
+
+      <div id="load-more-wrap" class="load-more-wrap hidden">
+        <button id="btn-load-more" class="btn-secondary">Yana yuklash</button>
+      </div>
+    </main>
+
+    <!-- Bottom Persistent Navigation Bar (Mobile First) -->
+    <nav class="bottom-nav" id="bottom-nav" aria-label="Asosiy menyu">
+      <button class="nav-item active" data-tab="new">
+        <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M12 2l2.4 7.4H22l-6.2 4.5 2.4 7.4L12 16.8 5.8 21.3l2.4-7.4L2 9.4h7.6z"/>
+        </svg>
+        <span>Yangi</span>
+      </button>
+      <button class="nav-item" data-tab="filmy">
+        <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="2" y="4" width="20" height="16" rx="2"/><path d="M7 4v16M17 4v16M2 12h20"/>
+        </svg>
+        <span>Filmlar</span>
+      </button>
+      <button class="nav-item" data-tab="serialy">
+        <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="2" y="7" width="20" height="15" rx="2"/><polyline points="17 2 12 7 7 2"/>
+        </svg>
+        <span>Seriallar</span>
+      </button>
+      <button class="nav-item" data-tab="search">
+        <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/>
+        </svg>
+        <span>Qidiruv</span>
+      </button>
+      <button class="nav-item" data-tab="favs">
+        <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"/>
+        </svg>
+        <span>Saqlangan</span>
+      </button>
+    </nav>
+
+    <!-- Fullscreen Movie Detail & Custom Player Overlay -->
+    <div id="player-modal" class="player-modal hidden" aria-hidden="true">
+      <!-- Top Bar over modal -->
+      <div class="modal-topbar">
+        <button id="modal-back" class="icon-btn" aria-label="Orqaga">
+          <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <polyline points="15 18 9 12 15 6"/>
+          </svg>
+        </button>
+        <div class="modal-title-wrap">
+          <div id="modal-title" class="modal-title">Yuklanmoqda...</div>
+          <div id="modal-subtitle" class="modal-subtitle"></div>
+        </div>
+        <button id="btn-fav" class="icon-btn" aria-label="Sevimlilarga qo‘shish">
+          <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"/>
+          </svg>
+        </button>
+      </div>
+
+      <div class="modal-scroll">
+        <!-- Custom Video Player Shell -->
+        <div class="player-shell" id="player-shell">
+          <!-- Custom HTML5/HLS Player -->
+          <video id="video-el" playsinline webkit-playsinline preload="metadata" crossorigin="anonymous"></video>
+
+          <!-- Iframe Fallback Player -->
+          <iframe id="iframe-el" class="hidden" frameborder="0" scrolling="no" allowfullscreen
+            allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; fullscreen"></iframe>
+
+          <!-- Loading Spinner inside player -->
+          <div id="player-loading" class="player-overlay-state">
+            <div class="spinner"></div>
+            <span id="player-loading-text">Video yuklanmoqda...</span>
+          </div>
+
+          <!-- Error inside player -->
+          <div id="player-error" class="player-overlay-state hidden">
+            <p id="player-error-text">Oqimni yuklab bo‘lmadi</p>
+            <button id="btn-switch-fallback" class="btn-primary small">Zaxira playerni ochish</button>
+          </div>
+
+          <!-- Double-tap seek ripple feedback -->
+          <div id="seek-feedback-left" class="seek-ripple left hidden"><span>↺ 10s</span></div>
+          <div id="seek-feedback-right" class="seek-ripple right hidden"><span>10s ↻</span></div>
+
+          <!-- Resume Prompt Toast -->
+          <div id="resume-toast" class="resume-toast hidden">
+            <span id="resume-text">00:00 dan davom ettirilsinmi?</span>
+            <button id="btn-resume-yes" class="btn-primary tiny">Ha</button>
+            <button id="btn-resume-no" class="btn-ghost tiny">Boshidan</button>
+          </div>
+
+          <!-- Custom Controls Overlay -->
+          <div id="player-controls" class="player-controls">
+            <div class="controls-top">
+              <span id="player-badge" class="player-badge">HLS</span>
+              <div class="controls-top-right">
+                <button id="ctrl-fit" class="ctrl-chip" title="Ekran nisbati">Mos</button>
+                <button id="ctrl-pip" class="ctrl-icon hidden" aria-label="PiP" title="Picture in Picture">
+                  <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2">
+                    <rect x="2" y="4" width="20" height="16" rx="2"/><rect x="12" y="11" width="7" height="6" rx="1" fill="currentColor"/>
+                  </svg>
+                </button>
+              </div>
+            </div>
+
+            <div class="controls-center">
+              <button id="ctrl-rew" class="ctrl-circle" aria-label="10 soniya orqaga">
+                <svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <polyline points="1 4 1 10 7 10"/><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"/>
+                </svg>
+                <small>10</small>
+              </button>
+              <button id="ctrl-play" class="ctrl-play" aria-label="O‘ynatish / To‘xtatish">
+                <svg id="icon-play" viewBox="0 0 24 24" width="32" height="32" fill="currentColor"><polygon points="6 4 20 12 6 20 6 4"/></svg>
+                <svg id="icon-pause" class="hidden" viewBox="0 0 24 24" width="32" height="32" fill="currentColor"><rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/></svg>
+              </button>
+              <button id="ctrl-fwd" class="ctrl-circle" aria-label="10 soniya oldinga">
+                <svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/>
+                </svg>
+                <small>10</small>
+              </button>
+            </div>
+
+            <div class="controls-bottom">
+              <div class="progress-row">
+                <span id="time-current" class="time-label">00:00</span>
+                <div class="seek-bar" id="seek-bar">
+                  <div class="seek-buffered" id="seek-buffered"></div>
+                  <div class="seek-played" id="seek-played"></div>
+                  <div class="seek-thumb" id="seek-thumb"></div>
+                </div>
+                <span id="time-total" class="time-label">00:00</span>
+              </div>
+              <div class="bottom-actions-row">
+                <div class="left-tools">
+                  <button id="ctrl-mute" class="ctrl-icon" aria-label="Ovoz">
+                    <svg id="icon-vol" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/></svg>
+                    <svg id="icon-muted" class="hidden" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><line x1="23" y1="9" x2="17" y2="15"/><line x1="17" y1="9" x2="23" y2="15"/></svg>
+                  </button>
+                  <button id="ctrl-speed" class="ctrl-chip">1x</button>
+                  <button id="ctrl-quality" class="ctrl-chip hidden">Auto</button>
+                  <button id="ctrl-audio" class="ctrl-chip hidden">Ovoz</button>
+                </div>
+                <button id="ctrl-fullscreen" class="ctrl-icon" aria-label="To‘liq ekran">
+                  <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3"/>
+                  </svg>
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Popover Menu for Quality / Speed / Audio -->
+          <div id="player-popover" class="player-popover hidden"></div>
+        </div>
+
+        <!-- Source / Player Switcher Chips -->
+        <div id="source-switcher" class="source-switcher"></div>
+
+        <!-- Movie Info Section -->
+        <div id="movie-details" class="movie-details"></div>
+
+        <!-- Related Movies -->
+        <div id="related-section" class="related-section hidden">
+          <h3>O‘xshash kinolar</h3>
+          <div id="related-list" class="continue-scroll"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script src="/player.js"></script>
+  <script src="/app.js"></script>
+</body>
+</html>
