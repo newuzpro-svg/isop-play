@@ -1,5 +1,5 @@
 (function () {
-  const PROGRESS_KEY = 'hdrezka_watch_progress_v1';
+  const PROGRESS_KEY = 'isop_watch_progress_v1';
 
   function formatTime(sec) {
     if (!Number.isFinite(sec) || sec < 0) return '00:00';
