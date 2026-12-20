@@ -577,8 +577,14 @@ async function getMovieDetails(movieUrl, { skipStream = false } = {}) {
     directStream = await resolveDirectStream(baseData.players);
   }
 
+  // Never leak third-party ad-filled iframe URLs when an ad-free direct HLS stream exists
+  const players = directStream
+    ? (baseData.players || []).filter((p) => p && p.url && p.url.includes('datavex.ws'))
+    : baseData.players || [];
+
   const data = {
     ...baseData,
+    players,
     directStream,
   };
 
