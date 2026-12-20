@@ -11,7 +11,7 @@ const BTN_TOP = '⭐ Top kinolar';
 const BTN_SEARCH = '🔍 Qidirish';
 const BTN_HELP = 'ℹ️ Yordam';
 
-const APP_VERSION = '4';
+const APP_VERSION = '5';
 
 function isValidHttpsUrl(url) {
   return typeof url === 'string' && /^https:\/\/[a-z0-9.-]+/i.test(url) && !url.includes('YOUR_HTTPS_URL');
