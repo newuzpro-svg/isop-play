@@ -869,6 +869,68 @@ body.modal-open {
   color: var(--accent-2);
 }
 
+/* Series Seasons & Episodes Bar */
+.episodes-bar {
+  padding: 10px 14px 4px;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface);
+}
+
+.season-tabs {
+  display: flex;
+  gap: 6px;
+  overflow-x: auto;
+  margin-bottom: 8px;
+}
+
+.season-tabs::-webkit-scrollbar,
+.episode-chips::-webkit-scrollbar {
+  display: none;
+}
+
+.season-chip {
+  flex: 0 0 auto;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--text-dim);
+  font-size: 12px;
+  font-weight: 700;
+  padding: 6px 12px;
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+.season-chip.active {
+  background: rgba(255, 71, 87, 0.18);
+  border-color: var(--accent);
+  color: var(--accent-2);
+}
+
+.episode-chips {
+  display: flex;
+  gap: 6px;
+  overflow-x: auto;
+  padding-bottom: 6px;
+}
+
+.ep-chip {
+  flex: 0 0 auto;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 600;
+  padding: 7px 12px;
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+.ep-chip.active {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+}
+
 /* Source Switcher */
 .source-switcher {
   display: flex;
