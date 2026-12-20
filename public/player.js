@@ -36,7 +36,7 @@
     constructor(onFallbackRequest) {
       this.onFallbackRequest = onFallbackRequest;
       this.hls = null;
-      this.mode = 'hls'; // 'hls' | 'iframe'
+      this.mode = 'hls';
       this.currentMovie = null;
       this.hideTimer = null;
       this.isSeeking = false;
@@ -48,7 +48,6 @@
 
       this.shell = document.getElementById('player-shell');
       this.video = document.getElementById('video-el');
-      this.iframe = document.getElementById('iframe-el');
       this.controls = document.getElementById('player-controls');
       this.loading = document.getElementById('player-loading');
       this.loadingText = document.getElementById('player-loading-text');
@@ -524,8 +523,6 @@
       this.currentMovie = movie;
       this.pendingResumeTime = 0;
 
-      this.iframe.classList.add('hidden');
-      this.iframe.src = 'about:blank';
       this.video.classList.remove('hidden');
       this.video.className = `fit-${this.fitMode}`;
       this.controls.classList.remove('hidden');
@@ -593,19 +590,6 @@
       }
     }
 
-    playIframe(embedUrl, label = 'Zaxira player') {
-      this.destroy();
-      this.mode = 'iframe';
-      this.video.classList.add('hidden');
-      this.controls.classList.add('hidden');
-      this.errorBox.classList.add('hidden');
-      this.resumeToast.classList.add('hidden');
-      this.setLoading(false);
-      this.badge.textContent = label;
-      this.iframe.classList.remove('hidden');
-      this.iframe.src = embedUrl;
-    }
-
     destroy() {
       clearTimeout(this.hideTimer);
       this.persistProgress(true);
@@ -618,7 +602,6 @@
       this.video.pause();
       this.video.removeAttribute('src');
       this.video.load();
-      this.iframe.src = 'about:blank';
       this.applySeekVisual(0);
       this.seekBuffered.style.width = '0%';
       this.timeCurrent.textContent = '00:00';
