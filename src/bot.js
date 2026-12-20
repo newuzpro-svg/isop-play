@@ -26,7 +26,7 @@ function buildWebAppUrl(baseUrl, params = {}) {
 function createBottomKeyboard(webappUrl) {
   const kb = new Keyboard();
   if (isValidHttpsUrl(webappUrl)) {
-    kb.webApp(BTN_OPEN_APP, buildWebAppUrl(webappUrl, { cat: 'new' })).row();
+    kb.webApp(BTN_OPEN_APP, buildWebAppUrl(webappUrl, { cat: 'new', v: '3' })).row();
   }
   kb.text(BTN_NEW).text(BTN_FILMS).row();
   kb.text(BTN_SERIES).text(BTN_CARTOONS).row();
@@ -60,7 +60,7 @@ async function sendMovieCards(ctx, items, webappUrl, headerText) {
 
     const inline = new InlineKeyboard();
     if (isValidHttpsUrl(webappUrl)) {
-      const watchUrl = buildWebAppUrl(webappUrl, { movie: movie.url });
+      const watchUrl = buildWebAppUrl(webappUrl, { movie: movie.url, v: '3' });
       inline.webApp('▶️ Playerda ko‘rish', watchUrl);
     }
 
@@ -123,7 +123,7 @@ function startBot({ token, webappUrl }) {
         menu_button: {
           type: 'web_app',
           text: '🎬 Kinolar',
-          web_app: { url: buildWebAppUrl(webappUrl, { cat: 'new' }) },
+          web_app: { url: buildWebAppUrl(webappUrl, { cat: 'new', v: '3' }) },
         },
       })
       .then(() => console.log('[bot] Chat Menu Button configured ->', webappUrl))
