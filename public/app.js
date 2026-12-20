@@ -122,10 +122,94 @@
     if (path) path.setAttribute('fill', saved ? 'currentColor' : 'none');
   }
 
-  // Retry callback when HLS player errors (never switch to ad-filled third-party iframes)
+  function extractJsonArrayAfterKey(text, keyRegex) {
+    const match = keyRegex.exec(text);
+    if (!match) return null;
+    const start = text.indexOf('[', match.index + match[0].length - 1);
+    if (start === -1) return null;
+
+    let depth = 0;
+    let inString = false;
+    let escaped = false;
+    for (let i = start; i < text.length; i++) {
+      const ch = text[i];
+      if (inString) {
+        if (escaped) escaped = false;
+        else if (ch === '\\') escaped = true;
+        else if (ch === '"') inString = false;
+        continue;
+      }
+      if (ch === '"') {
+        inString = true;
+      } else if (ch === '[') {
+        depth++;
+      } else if (ch === ']') {
+        depth--;
+        if (depth === 0) {
+          try {
+            return JSON.parse(text.slice(start, i + 1));
+          } catch {
+            return null;
+          }
+        }
+      }
+    }
+    return null;
+  }
+
+  async function extractDirectStreamClient(embedUrl) {
+    try {
+      const res = await fetch(embedUrl, { credentials: 'omit' });
+      if (!res.ok) return null;
+      const html = await res.text();
+
+      let hlsUrl = '';
+      const hlsMatch =
+        html.match(/source\s*:\s*\{[\s\S]*?hls\s*:\s*["'](https?:\/\/[^"']+\.m3u8[^"']*)["']/i) ||
+        html.match(/hls\s*:\s*["'](https?:\/\/[^"']+\.m3u8[^"']*)["']/i);
+      if (hlsMatch) {
+        hlsUrl = hlsMatch[1].replace(/\\\//g, '/');
+      }
+
+      let seasons = null;
+      const rawSeasons = extractJsonArrayAfterKey(html, /seasons\s*:\s*\[/);
+      if (Array.isArray(rawSeasons) && rawSeasons.length > 0) {
+        seasons = rawSeasons
+          .filter((s) => Array.isArray(s.episodes) && s.episodes.some((e) => e && e.hls))
+          .map((s) => ({
+            season: Number(s.season) || 1,
+            episodes: s.episodes
+              .filter((e) => e && e.hls)
+              .map((e) => {
+                const epUrl = String(e.hls).replace(/\\\//g, '/');
+                return {
+                  episode: String(e.episode),
+                  title: e.title || `Qism ${e.episode}`,
+                  hlsUrl: epUrl,
+                  playUrl: epUrl,
+                  duration: Number(e.duration) || 0,
+                };
+              }),
+          }))
+          .filter((s) => s.episodes.length > 0);
+        if (!seasons.length) seasons = null;
+      }
+
+      if (!hlsUrl && seasons && seasons[0]?.episodes[0]?.hlsUrl) {
+        hlsUrl = seasons[0].episodes[0].hlsUrl;
+      }
+
+      if (!hlsUrl) return null;
+      return { hlsUrl, playUrl: hlsUrl, seasons };
+    } catch {
+      return null;
+    }
+  }
+
+  // Retry callback when HLS player errors (never use ad-filled third-party iframes)
   const player = new window.CinemaPlayer(() => {
-    if (!activeMovieDetail?.directStream?.proxiedUrl) return;
-    player.playHls(activeMovieDetail.directStream.proxiedUrl, {
+    if (!activeMovieDetail?.activeStream?.playUrl) return;
+    player.playHls(activeMovieDetail.activeStream.playUrl, {
       url: activeMovieDetail.url,
       title: activeMovieDetail.title,
       poster: activeMovieDetail.poster,
@@ -302,7 +386,7 @@
   }
 
   function renderEpisodesBar(detail) {
-    const seasons = detail.directStream?.seasons;
+    const seasons = detail.activeStream?.seasons;
     if (!Array.isArray(seasons) || !seasons.length) {
       episodesBar.classList.add('hidden');
       episodesBar.innerHTML = '';
@@ -339,8 +423,9 @@
           selectedSeasonIdx = Number(btn.dataset.sidx);
           selectedEpIdx = 0;
           const ep = seasons[selectedSeasonIdx]?.episodes?.[0];
-          if (ep?.proxiedUrl) {
-            player.playHls(ep.proxiedUrl, {
+          if (ep?.playUrl) {
+            detail.activeStream.playUrl = ep.playUrl;
+            player.playHls(ep.playUrl, {
               url: detail.url,
               title: `${detail.title} (${seasons[selectedSeasonIdx].season}-mavsum, ${ep.episode}-qism)`,
               poster: detail.poster,
@@ -354,8 +439,9 @@
         btn.addEventListener('click', () => {
           selectedEpIdx = Number(btn.dataset.eidx);
           const ep = activeSeason.episodes?.[selectedEpIdx];
-          if (ep?.proxiedUrl) {
-            player.playHls(ep.proxiedUrl, {
+          if (ep?.playUrl) {
+            detail.activeStream.playUrl = ep.playUrl;
+            player.playHls(ep.playUrl, {
               url: detail.url,
               title: `${detail.title} (${activeSeason.season}-mavsum, ${ep.episode}-qism)`,
               poster: detail.poster,
@@ -374,11 +460,11 @@
     sourceSwitcher.innerHTML = '';
 
     const sources = [];
-    if (detail.directStream && detail.directStream.proxiedUrl) {
+    if (detail.activeStream && detail.activeStream.playUrl) {
       sources.push({
         kind: 'hls',
         label: '⚡ HD Player (Reklamasiz)',
-        url: detail.directStream.proxiedUrl,
+        url: detail.activeStream.playUrl,
       });
     }
 
@@ -396,7 +482,7 @@
         sourceSwitcher.querySelectorAll('.source-chip').forEach((c, ci) => {
           c.classList.toggle('active', ci === i);
         });
-        player.playHls(src.url, {
+        player.playHls(detail.activeStream.playUrl, {
           url: detail.url,
           title: detail.title,
           poster: detail.poster,
@@ -406,22 +492,6 @@
     });
 
     return sources;
-  }
-
-  function selectSource(kind, idx = 0) {
-    if (!activeMovieDetail) return;
-    if (kind === 'iframe' && activeMovieDetail.players?.length) {
-      const target = activeMovieDetail.players[idx] || activeMovieDetail.players[0];
-      if (target?.url) {
-        player.playIframe(target.url, target.name || `Pleyer ${idx + 1}`);
-      }
-      return;
-    }
-    const chips = sourceSwitcher.querySelectorAll('.source-chip');
-    if (kind === 'hls' && chips[0]) {
-      activeSourceIdx = 0;
-      chips[0].click();
-    }
   }
 
   function renderMovieDetails(detail) {
@@ -507,13 +577,40 @@
       modalSubtitle.textContent = detail.altTitle || detail.info?.['Дата выхода'] || '';
       updateFavButton();
       renderMovieDetails(detail);
-      renderEpisodesBar(detail);
 
+      // Extract direct HLS right on the user's phone first (bypasses Render geo-block & ads!)
+      player.setLoading(true, 'Reklamasiz HD oqim ochilmoqda...');
+      const dvPlayer = (detail.players || []).find((p) => p && p.url && p.url.includes('datavex.ws'));
+      const clientStream = dvPlayer ? await extractDirectStreamClient(dvPlayer.url) : null;
+
+      if (clientStream && clientStream.hlsUrl) {
+        detail.activeStream = {
+          playUrl: clientStream.hlsUrl,
+          seasons: clientStream.seasons,
+        };
+      } else if (detail.directStream && detail.directStream.proxiedUrl) {
+        detail.activeStream = {
+          playUrl: detail.directStream.proxiedUrl,
+          seasons: Array.isArray(detail.directStream.seasons)
+            ? detail.directStream.seasons.map((s) => ({
+                ...s,
+                episodes: (s.episodes || []).map((e) => ({
+                  ...e,
+                  playUrl: e.proxiedUrl || e.hlsUrl,
+                })),
+              }))
+            : null,
+        };
+      } else {
+        detail.activeStream = null;
+      }
+
+      renderEpisodesBar(detail);
       const sources = renderSourceChips(detail);
       const retryBtn = document.getElementById('btn-switch-fallback');
-      if (sources.length > 0 && sources[0].kind === 'hls') {
+      if (sources.length > 0 && detail.activeStream?.playUrl) {
         if (retryBtn) retryBtn.classList.remove('hidden');
-        player.playHls(sources[0].url, {
+        player.playHls(detail.activeStream.playUrl, {
           url: detail.url,
           title: detail.title,
           poster: detail.poster,
