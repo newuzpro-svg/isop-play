@@ -496,10 +496,12 @@ async function extractDatavexStream(embedUrl) {
   }
 }
 
+const COLLAPS_RE = /(kinogram\.best|datavex\.ws|namy\.ws|embess\.ws|delivembd\.ws)/i;
+
 async function resolveDirectStream(players) {
   if (!Array.isArray(players)) return null;
   for (const p of players) {
-    if (p && p.url && p.url.includes('datavex.ws')) {
+    if (p && p.url && COLLAPS_RE.test(p.url)) {
       const stream = await extractDatavexStream(p.url);
       if (stream && stream.hlsUrl) {
         p.hasDirectStream = true;
@@ -594,7 +596,7 @@ function parseDetailPage(html, safeUrl) {
 /**
  * Fetch detailed movie page + player tabs + direct HLS stream (supports both catalog & imdb: specs)
  */
-async function getMovieDetails(movieUrl, { skipStream = false } = {}) {
+async function getMovieDetails(movieUrl, { skipStream = false, resolveServerStream = false } = {}) {
   const rawUrl = String(movieUrl || '').trim();
   if (rawUrl.startsWith('imdb:')) {
     const cacheKey = `detail:${rawUrl}`;
@@ -602,7 +604,7 @@ async function getMovieDetails(movieUrl, { skipStream = false } = {}) {
     if (cached) return cached;
 
     const baseData = await getGlobalMovieDetails(rawUrl);
-    // Phone client extracts the direct HLS stream right from api.datavex.ws without server rate-limits/geo-block
+    // Phone client extracts the direct HLS stream right from mirror cluster without server rate-limits/geo-block
     const data = { ...baseData, directStream: null };
     setCache(cacheKey, data, 30 * 60 * 1000);
     return data;
@@ -645,14 +647,15 @@ async function getMovieDetails(movieUrl, { skipStream = false } = {}) {
     }
   }
 
+  // Skip redundant server-side Collaps fetches by default so /api/movie responds in <5ms
+  // and never triggers HTTP 422 rate-limits; the phone client extracts HLS with mirror failover.
   let directStream = null;
-  if (!skipStream) {
+  if (resolveServerStream && !skipStream) {
     directStream = await resolveDirectStream(baseData.players);
   }
 
-  const players = directStream
-    ? (baseData.players || []).filter((p) => p && p.url && p.url.includes('datavex.ws'))
-    : baseData.players || [];
+  const collapsPlayers = (baseData.players || []).filter((p) => p && p.url && COLLAPS_RE.test(p.url));
+  const players = collapsPlayers.length > 0 ? collapsPlayers : baseData.players || [];
 
   const data = {
     ...baseData,
