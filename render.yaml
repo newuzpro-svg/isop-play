@@ -1,0 +1,15 @@
+services:
+  - type: web
+    name: isop-cinema-bot
+    runtime: node
+    plan: free
+    buildCommand: npm install
+    startCommand: npm start
+    healthCheckPath: /api/health
+    envVars:
+      - key: BOT_TOKEN
+        sync: false
+      - key: SOURCE_BASE
+        value: https://hdrezka.film
+      - key: WEBAPP_URL
+        sync: false
