@@ -173,57 +173,108 @@
     return null;
   }
 
+  const STREAM_MIRRORS = [
+    'https://api.kinogram.best',
+    'https://api.datavex.ws',
+    'https://api.namy.ws',
+    'https://api.embess.ws',
+  ];
+  const COLLAPS_RE = /(kinogram\.best|datavex\.ws|namy\.ws|embess\.ws|delivembd\.ws)/i;
+  const STREAM_CACHE_TTL = 10 * 60 * 1000;
+
+  function isCollapsUrl(u) {
+    return typeof u === 'string' && COLLAPS_RE.test(u);
+  }
+
+  function parseCollapsHtml(html) {
+    const titleMatch = html.match(/<title>([^<]+)<\/title>/i);
+    const rawTitle = titleMatch ? titleMatch[1].trim() : '';
+    const ruTitle = rawTitle && !/^player$/i.test(rawTitle) ? rawTitle : '';
+
+    let hlsUrl = '';
+    const hlsMatch =
+      html.match(/source\s*:\s*\{[\s\S]*?hls\s*:\s*["'](https?:\/\/[^"']+\.m3u8[^"']*)["']/i) ||
+      html.match(/hls\s*:\s*["'](https?:\/\/[^"']+\.m3u8[^"']*)["']/i);
+    if (hlsMatch) {
+      hlsUrl = hlsMatch[1].replace(/\\\//g, '/');
+    }
+
+    let seasons = null;
+    const rawSeasons = extractJsonArrayAfterKey(html, /seasons\s*:\s*\[/);
+    if (Array.isArray(rawSeasons) && rawSeasons.length > 0) {
+      seasons = rawSeasons
+        .filter((s) => Array.isArray(s.episodes) && s.episodes.some((e) => e && e.hls))
+        .map((s) => ({
+          season: Number(s.season) || 1,
+          episodes: s.episodes
+            .filter((e) => e && e.hls)
+            .map((e) => {
+              const epUrl = String(e.hls).replace(/\\\//g, '/');
+              return {
+                episode: String(e.episode),
+                title: e.title || `Qism ${e.episode}`,
+                hlsUrl: epUrl,
+                playUrl: epUrl,
+                duration: Number(e.duration) || 0,
+              };
+            }),
+        }))
+        .filter((s) => s.episodes.length > 0);
+      if (!seasons.length) seasons = null;
+    }
+
+    if (!hlsUrl && seasons && seasons[0]?.episodes[0]?.hlsUrl) {
+      hlsUrl = seasons[0].episodes[0].hlsUrl;
+    }
+
+    if (!hlsUrl) return null;
+    return { hlsUrl, playUrl: hlsUrl, seasons, ruTitle };
+  }
+
   async function extractDirectStreamClient(embedUrl) {
+    let embedPath = '';
     try {
-      const res = await fetch(embedUrl, { credentials: 'omit' });
-      if (!res.ok) return null;
-      const html = await res.text();
-
-      const titleMatch = html.match(/<title>([^<]+)<\/title>/i);
-      const rawTitle = titleMatch ? titleMatch[1].trim() : '';
-      const ruTitle = rawTitle && !/^player$/i.test(rawTitle) ? rawTitle : '';
-
-      let hlsUrl = '';
-      const hlsMatch =
-        html.match(/source\s*:\s*\{[\s\S]*?hls\s*:\s*["'](https?:\/\/[^"']+\.m3u8[^"']*)["']/i) ||
-        html.match(/hls\s*:\s*["'](https?:\/\/[^"']+\.m3u8[^"']*)["']/i);
-      if (hlsMatch) {
-        hlsUrl = hlsMatch[1].replace(/\\\//g, '/');
-      }
-
-      let seasons = null;
-      const rawSeasons = extractJsonArrayAfterKey(html, /seasons\s*:\s*\[/);
-      if (Array.isArray(rawSeasons) && rawSeasons.length > 0) {
-        seasons = rawSeasons
-          .filter((s) => Array.isArray(s.episodes) && s.episodes.some((e) => e && e.hls))
-          .map((s) => ({
-            season: Number(s.season) || 1,
-            episodes: s.episodes
-              .filter((e) => e && e.hls)
-              .map((e) => {
-                const epUrl = String(e.hls).replace(/\\\//g, '/');
-                return {
-                  episode: String(e.episode),
-                  title: e.title || `Qism ${e.episode}`,
-                  hlsUrl: epUrl,
-                  playUrl: epUrl,
-                  duration: Number(e.duration) || 0,
-                };
-              }),
-          }))
-          .filter((s) => s.episodes.length > 0);
-        if (!seasons.length) seasons = null;
-      }
-
-      if (!hlsUrl && seasons && seasons[0]?.episodes[0]?.hlsUrl) {
-        hlsUrl = seasons[0].episodes[0].hlsUrl;
-      }
-
-      if (!hlsUrl) return null;
-      return { hlsUrl, playUrl: hlsUrl, seasons, ruTitle };
+      const parsed = new URL(embedUrl);
+      embedPath = parsed.pathname + parsed.search;
     } catch {
       return null;
     }
+
+    const cacheKey = `isop_stream_${embedPath}`;
+    try {
+      const raw = sessionStorage.getItem(cacheKey);
+      if (raw) {
+        const cached = JSON.parse(raw);
+        if (cached && cached.hlsUrl && Date.now() - (cached.ts || 0) < STREAM_CACHE_TTL) {
+          return cached;
+        }
+      }
+    } catch {}
+
+    for (const mirror of STREAM_MIRRORS) {
+      try {
+        const res = await fetch(`${mirror}${embedPath}`, { credentials: 'omit' });
+        if (res.status === 404) {
+          // Title genuinely not present in video database
+          return null;
+        }
+        if (!res.ok) {
+          // Temporary rate limit (422/429) or mirror issue -> try next mirror
+          continue;
+        }
+        const html = await res.text();
+        const stream = parseCollapsHtml(html);
+        if (stream && stream.hlsUrl) {
+          try {
+            sessionStorage.setItem(cacheKey, JSON.stringify({ ...stream, ts: Date.now() }));
+          } catch {}
+          return stream;
+        }
+      } catch {
+        // Network/CORS error on this mirror -> try next mirror
+      }
+    }
+    return null;
   }
 
   // Retry callback when HLS player errors (never use ad-filled third-party iframes)
@@ -666,7 +717,7 @@
       renderMovieDetails(detail);
 
       player.setLoading(true, 'Reklamasiz HD oqim ochilmoqda...');
-      const dvPlayer = (detail.players || []).find((p) => p && p.url && p.url.includes('datavex.ws'));
+      const dvPlayer = (detail.players || []).find((p) => p && isCollapsUrl(p.url));
       const clientStream = dvPlayer ? await extractDirectStreamClient(dvPlayer.url) : null;
 
       if (clientStream && clientStream.hlsUrl) {
