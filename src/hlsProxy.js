@@ -19,25 +19,60 @@ function resolveUrl(entry, baseUrl) {
 }
 
 function rewriteM3u8(content, baseUrl, referer, origin) {
-  return content
-    .split(/\r?\n/)
-    .map((line) => {
-      const trimmed = line.trim();
-      if (!trimmed) return line;
+  const out = [];
+  let inAdCue = false;
 
-      // Rewrite URI="..." inside #EXT-X-MEDIA, #EXT-X-KEY, #EXT-X-MAP, etc.
-      if (trimmed.startsWith('#')) {
-        return line.replace(/URI="([^"]+)"/g, (_, uri) => {
+  for (const line of content.split(/\r?\n/)) {
+    const trimmed = line.trim();
+
+    // Detect SCTE-35 / SSAI ad-break markers
+    if (trimmed.startsWith('#EXT-X-CUE-OUT')) {
+      inAdCue = true;
+      continue;
+    }
+    if (trimmed.startsWith('#EXT-X-CUE-IN')) {
+      inAdCue = false;
+      continue;
+    }
+    if (
+      trimmed.startsWith('#EXT-X-DATERANGE') &&
+      (/SCTE35-OUT/i.test(trimmed) || /CLASS="com\.apple\.hls\.interstitial"/i.test(trimmed))
+    ) {
+      inAdCue = true;
+      continue;
+    }
+    if (trimmed.startsWith('#EXT-X-DATERANGE') && /SCTE35-IN/i.test(trimmed)) {
+      inAdCue = false;
+      continue;
+    }
+    if (trimmed.startsWith('#EXT-X-DATERANGE') && /CLASS="com\.apple\.hls\.interstitial"/i.test(trimmed)) {
+      continue;
+    }
+
+    if (inAdCue) continue;
+
+    if (!trimmed) {
+      out.push(line);
+      continue;
+    }
+
+    // Rewrite URI="..." inside #EXT-X-MEDIA, #EXT-X-KEY, #EXT-X-MAP, etc.
+    if (trimmed.startsWith('#')) {
+      out.push(
+        line.replace(/URI="([^"]+)"/g, (_, uri) => {
           const abs = resolveUrl(uri, baseUrl);
           return `URI="${buildProxyUrl(abs, referer, origin)}"`;
-        });
-      }
+        })
+      );
+      continue;
+    }
 
-      // Media / variant playlist URL line
-      const abs = resolveUrl(trimmed, baseUrl);
-      return buildProxyUrl(abs, referer, origin);
-    })
-    .join('\n');
+    // Media / variant playlist URL line
+    const abs = resolveUrl(trimmed, baseUrl);
+    out.push(buildProxyUrl(abs, referer, origin));
+  }
+
+  return out.join('\n');
 }
 
 function isAllowedProtocol(urlStr) {
@@ -156,6 +191,7 @@ async function handleImageProxy(req, res) {
 
 module.exports = {
   buildProxyUrl,
+  rewriteM3u8,
   handleHlsProxy,
   handleImageProxy,
 };
