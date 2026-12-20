@@ -3,12 +3,13 @@ const path = require('path');
 const { getMovies, getMovieDetails } = require('../src/scraper');
 
 const CATEGORY_PAGES = {
-  new: 2,
-  filmy: 2,
-  serialy: 2,
-  multfilmy: 5,
+  new: 10,
+  filmy: 14,
+  serialy: 12,
+  multfilmy: 12,
+  anime: 10,
 };
-const CONCURRENCY = 4;
+const CONCURRENCY = 8;
 const OUT_PATH = path.join(__dirname, '..', 'data', 'catalog.json');
 
 async function runPool(items, worker, limit = CONCURRENCY) {
@@ -22,6 +23,12 @@ async function runPool(items, worker, limit = CONCURRENCY) {
   await Promise.all(runners);
 }
 
+function parseRating(detail) {
+  const raw = String(detail.imdb || detail.kp || '').trim();
+  const m = raw.match(/(\d+(?:\.\d+)?)/);
+  return m ? m[1] : '';
+}
+
 async function main() {
   const rawCategories = {};
   const uniqueUrls = new Map();
@@ -31,14 +38,18 @@ async function main() {
     const seen = new Set();
     for (let page = 1; page <= pages; page++) {
       try {
-        const res = await getMovies({ category: cat, page });
-        for (const item of res.items || []) {
+        const res = await getMovies({ category: cat, page, localOnly: true });
+        if (!res.items || res.items.length === 0) break;
+        let added = 0;
+        for (const item of res.items) {
           if (!item.url || seen.has(item.url)) continue;
           seen.add(item.url);
           collected.push(item);
           if (!uniqueUrls.has(item.url)) uniqueUrls.set(item.url, item);
+          added++;
         }
-        console.log(`[sync] ${cat} page ${page}: +${res.items?.length || 0} (total ${collected.length})`);
+        console.log(`[sync] ${cat} page ${page}: +${added} (total ${collected.length})`);
+        if (added === 0) break;
       } catch (err) {
         console.warn(`[sync] ${cat} page ${page} failed:`, err.message);
       }
@@ -68,29 +79,43 @@ async function main() {
         title: d.title,
         altTitle: d.altTitle,
         poster: d.poster,
-        description: d.description,
+        description: String(d.description || '').slice(0, 450),
         imdb: d.imdb,
         kp: d.kp,
         info: d.info,
         players: datavexPlayers,
-        related: (d.related || []).slice(0, 8),
+        related: (d.related || []).slice(0, 4),
       };
     } catch (err) {
       failCount++;
-      console.warn(`[sync] detail failed (${url}):`, err.message);
+      if (failCount <= 10) console.warn(`[sync] detail failed (${url}):`, err.message);
     }
   });
 
-  // Filter every category list to keep ONLY ad-free HLS titles
+  // Filter & enrich every category list with rating + lowercased genres
   const categories = {};
   for (const [cat, list] of Object.entries(rawCategories)) {
-    categories[cat] = list.filter((item) => Boolean(details[item.url]));
+    categories[cat] = list
+      .filter((item) => Boolean(details[item.url]))
+      .map((item) => {
+        const d = details[item.url];
+        const rating = parseRating(d);
+        const genres = [item.misc, d.info?.['Жанр']]
+          .filter(Boolean)
+          .join(', ')
+          .toLowerCase();
+        return {
+          ...item,
+          poster: item.poster || d.poster || '',
+          rating,
+          genres,
+        };
+      });
     console.log(`[sync] Ad-free ${cat}: ${categories[cat].length}/${list.length}`);
   }
 
-  // Filter related links inside details to ad-free items where possible
   for (const d of Object.values(details)) {
-    d.related = (d.related || []).filter((r) => Boolean(details[r.url]));
+    d.related = (d.related || []).filter((r) => Boolean(details[r.url])).slice(0, 4);
   }
 
   const snapshot = {
