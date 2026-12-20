@@ -9,7 +9,7 @@
     } catch {}
   }
 
-  const FAVS_KEY = 'hdrezka_favorites_v1';
+  const FAVS_KEY = 'isop_favorites_v1';
   const CATEGORY_TITLES = {
     new: '🆕 Yangi kinolar',
     filmy: '🔥 Filmlar',
@@ -49,6 +49,7 @@
   const modalSubtitle = document.getElementById('modal-subtitle');
   const btnFav = document.getElementById('btn-fav');
   const sourceSwitcher = document.getElementById('source-switcher');
+  const episodesBar = document.getElementById('episodes-bar');
   const movieDetails = document.getElementById('movie-details');
   const relatedSection = document.getElementById('related-section');
   const relatedList = document.getElementById('related-list');
@@ -56,6 +57,13 @@
   function proxyImg(url) {
     if (!url) return '';
     return `/api/img-proxy?url=${encodeURIComponent(url)}`;
+  }
+
+  function posterImgAttrs(url, alt) {
+    const safeUrl = escapeHtml(url || '');
+    const safeProxy = escapeHtml(proxyImg(url));
+    const safeAlt = escapeHtml(alt || '');
+    return `src="${safeUrl}" referrerpolicy="no-referrer" loading="lazy" alt="${safeAlt}" data-proxy="${safeProxy}" onerror="if(!this.dataset.retried&&this.dataset.proxy){this.dataset.retried='1';this.src=this.dataset.proxy;}else{this.style.opacity='0.2';}"`;
   }
 
   function escapeHtml(str) {
@@ -147,7 +155,7 @@
         return `
           <div class="continue-card" data-url="${escapeHtml(item.url)}">
             <div class="continue-poster">
-              <img src="${escapeHtml(proxyImg(item.poster))}" loading="lazy" alt="${escapeHtml(item.title)}" />
+              <img ${posterImgAttrs(item.poster, item.title)} />
               <div class="continue-bar"><i style="width:${pct}%"></i></div>
             </div>
             <div class="continue-title">${escapeHtml(item.title)}</div>
@@ -168,7 +176,7 @@
     card.className = 'movie-card';
     card.innerHTML = `
       <div class="movie-poster">
-        <img src="${escapeHtml(proxyImg(movie.poster))}" loading="lazy" alt="${escapeHtml(movie.title)}" onerror="this.style.opacity='0.2'" />
+        <img ${posterImgAttrs(movie.poster, movie.title)} />
         <span class="poster-badge">${escapeHtml(movie.type || 'Фильм')}</span>
         <div class="poster-play">
           <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor"><polygon points="7 4 20 12 7 20 7 4"/></svg>
@@ -294,26 +302,98 @@
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }
 
+  function renderEpisodesBar(detail) {
+    const seasons = detail.directStream?.seasons;
+    if (!Array.isArray(seasons) || !seasons.length) {
+      episodesBar.classList.add('hidden');
+      episodesBar.innerHTML = '';
+      return;
+    }
+
+    let selectedSeasonIdx = 0;
+    let selectedEpIdx = 0;
+
+    function draw() {
+      const activeSeason = seasons[selectedSeasonIdx];
+      const showSeasonTabs = seasons.length > 1;
+      episodesBar.innerHTML = `
+        ${
+          showSeasonTabs
+            ? `<div class="season-tabs">${seasons
+                .map(
+                  (s, si) =>
+                    `<button class="season-chip${si === selectedSeasonIdx ? ' active' : ''}" data-sidx="${si}">${escapeHtml(s.season)}-mavsum</button>`
+                )
+                .join('')}</div>`
+            : ''
+        }
+        <div class="episode-chips">${(activeSeason.episodes || [])
+          .map(
+            (ep, ei) =>
+              `<button class="ep-chip${ei === selectedEpIdx ? ' active' : ''}" data-eidx="${ei}">${escapeHtml(ep.episode)}-qism</button>`
+          )
+          .join('')}</div>
+      `;
+
+      episodesBar.querySelectorAll('.season-chip').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          selectedSeasonIdx = Number(btn.dataset.sidx);
+          selectedEpIdx = 0;
+          const ep = seasons[selectedSeasonIdx]?.episodes?.[0];
+          if (ep?.proxiedUrl) {
+            player.playHls(ep.proxiedUrl, {
+              url: detail.url,
+              title: `${detail.title} (${seasons[selectedSeasonIdx].season}-mavsum, ${ep.episode}-qism)`,
+              poster: detail.poster,
+            });
+          }
+          draw();
+        });
+      });
+
+      episodesBar.querySelectorAll('.ep-chip').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          selectedEpIdx = Number(btn.dataset.eidx);
+          const ep = activeSeason.episodes?.[selectedEpIdx];
+          if (ep?.proxiedUrl) {
+            player.playHls(ep.proxiedUrl, {
+              url: detail.url,
+              title: `${detail.title} (${activeSeason.season}-mavsum, ${ep.episode}-qism)`,
+              poster: detail.poster,
+            });
+          }
+          draw();
+        });
+      });
+    }
+
+    draw();
+    episodesBar.classList.remove('hidden');
+  }
+
   function renderSourceChips(detail) {
     sourceSwitcher.innerHTML = '';
 
     const sources = [];
-    if (detail.directStream && detail.directStream.proxiedUrl) {
+    const hasDirectHls = Boolean(detail.directStream && detail.directStream.proxiedUrl);
+
+    if (hasDirectHls) {
+      // Ad-free direct HLS player only — hide third-party ad-filled iframes
       sources.push({
         kind: 'hls',
         label: '⚡ HD Player (Reklamasiz)',
         url: detail.directStream.proxiedUrl,
       });
-    }
-
-    (detail.players || []).forEach((p, idx) => {
-      sources.push({
-        kind: 'iframe',
-        label: p.name || `Pleyer ${idx + 1}`,
-        url: p.url,
-        idx,
+    } else {
+      (detail.players || []).forEach((p, idx) => {
+        sources.push({
+          kind: 'iframe',
+          label: p.name || `Pleyer ${idx + 1}`,
+          url: p.url,
+          idx,
+        });
       });
-    });
+    }
 
     if (!sources.length) {
       sourceSwitcher.innerHTML = '<span style="color:#9aa3b8;font-size:13px;">Player topilmadi</span>';
@@ -347,16 +427,17 @@
 
   function selectSource(kind, idx = 0) {
     if (!activeMovieDetail) return;
-    const chips = sourceSwitcher.querySelectorAll('.source-chip');
-    const hasHls = Boolean(activeMovieDetail.directStream?.proxiedUrl);
-    if (kind === 'hls' && hasHls) {
-      activeSourceIdx = 0;
-      chips[0]?.click();
-    } else if (kind === 'iframe') {
-      const targetChipIdx = hasHls ? idx + 1 : idx;
-      if (chips[targetChipIdx]) {
-        chips[targetChipIdx].click();
+    if (kind === 'iframe' && activeMovieDetail.players?.length) {
+      const target = activeMovieDetail.players[idx] || activeMovieDetail.players[0];
+      if (target?.url) {
+        player.playIframe(target.url, target.name || `Pleyer ${idx + 1}`);
       }
+      return;
+    }
+    const chips = sourceSwitcher.querySelectorAll('.source-chip');
+    if (kind === 'hls' && chips[0]) {
+      activeSourceIdx = 0;
+      chips[0].click();
     }
   }
 
@@ -375,7 +456,7 @@
 
     movieDetails.innerHTML = `
       <div class="detail-header">
-        <img class="detail-poster" src="${escapeHtml(proxyImg(detail.poster))}" alt="${escapeHtml(detail.title)}" />
+        <img class="detail-poster" ${posterImgAttrs(detail.poster, detail.title)} />
         <div class="detail-meta-col">
           <div class="detail-title">${escapeHtml(detail.title)}</div>
           ${detail.altTitle ? `<div class="detail-alt">${escapeHtml(detail.altTitle)}</div>` : ''}
@@ -394,7 +475,7 @@
           (r) => `
           <div class="continue-card" data-url="${escapeHtml(r.url)}">
             <div class="continue-poster">
-              <img src="${escapeHtml(proxyImg(r.poster))}" loading="lazy" alt="${escapeHtml(r.title)}" />
+              <img ${posterImgAttrs(r.poster, r.title)} />
             </div>
             <div class="continue-title">${escapeHtml(r.title)}</div>
           </div>
@@ -426,6 +507,8 @@
     modalSubtitle.textContent = '';
     movieDetails.innerHTML = '';
     sourceSwitcher.innerHTML = '';
+    episodesBar.classList.add('hidden');
+    episodesBar.innerHTML = '';
     relatedSection.classList.add('hidden');
     player.destroy();
     player.setLoading(true, 'Kino ma’lumotlari olinmoqda...');
@@ -441,6 +524,7 @@
       modalSubtitle.textContent = detail.altTitle || detail.info?.['Дата выхода'] || '';
       updateFavButton();
       renderMovieDetails(detail);
+      renderEpisodesBar(detail);
 
       const sources = renderSourceChips(detail);
       if (sources.length > 0) {
