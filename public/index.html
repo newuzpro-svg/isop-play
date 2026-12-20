@@ -9,7 +9,7 @@
   <title>ISOP Cinema</title>
   <script src="https://telegram.org/js/telegram-web-app.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/hls.js@1.5.18/dist/hls.min.js"></script>
-  <link rel="stylesheet" href="/styles.css" />
+  <link rel="stylesheet" href="/styles.css?v=3" />
 </head>
 <body>
   <div id="app">
@@ -132,12 +132,8 @@
       <div class="modal-scroll">
         <!-- Custom Video Player Shell -->
         <div class="player-shell" id="player-shell">
-          <!-- Custom HTML5/HLS Player -->
-          <video id="video-el" playsinline webkit-playsinline preload="metadata" crossorigin="anonymous"></video>
-
-          <!-- Iframe Fallback Player -->
-          <iframe id="iframe-el" class="hidden" frameborder="0" scrolling="no" allowfullscreen
-            allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; fullscreen"></iframe>
+          <!-- Custom HTML5/HLS Player (no third-party ad iframes) -->
+          <video id="video-el" playsinline webkit-playsinline preload="metadata"></video>
 
           <!-- Loading Spinner inside player -->
           <div id="player-loading" class="player-overlay-state">
@@ -246,7 +242,7 @@
     </div>
   </div>
 
-  <script src="/player.js"></script>
-  <script src="/app.js"></script>
+  <script src="/player.js?v=3"></script>
+  <script src="/app.js?v=3"></script>
 </body>
 </html>
