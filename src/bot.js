@@ -62,8 +62,6 @@ async function sendMovieCards(ctx, items, webappUrl, headerText) {
     if (isValidHttpsUrl(webappUrl)) {
       const watchUrl = buildWebAppUrl(webappUrl, { movie: movie.url });
       inline.webApp('▶️ Playerda ko‘rish', watchUrl);
-    } else {
-      inline.url('🌐 Saytda ochish', movie.url);
     }
 
     try {
@@ -112,7 +110,7 @@ function startBot({ token, webappUrl }) {
   bot.api
     .setMyCommands([
       { command: 'start', description: 'Botni ishga tushirish va menyuni ochish' },
-      { command: 'new', description: 'Yangi kinolar (hdrezka.film/new)' },
+      { command: 'new', description: 'Yangi kinolar' },
       { command: 'films', description: 'Filmlar' },
       { command: 'series', description: 'Seriallar' },
       { command: 'help', description: 'Yordam' },
