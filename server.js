@@ -68,13 +68,22 @@ app.get('/api/movie', async (req, res) => {
     const response = { ...data };
 
     if (data.directStream && data.directStream.hlsUrl) {
+      const ref = data.directStream.referer;
+      const org = data.directStream.origin;
+      const proxiedSeasons = Array.isArray(data.directStream.seasons)
+        ? data.directStream.seasons.map((s) => ({
+            ...s,
+            episodes: (s.episodes || []).map((ep) => ({
+              ...ep,
+              proxiedUrl: buildProxyUrl(ep.hlsUrl, ref, org),
+            })),
+          }))
+        : null;
+
       response.directStream = {
         ...data.directStream,
-        proxiedUrl: buildProxyUrl(
-          data.directStream.hlsUrl,
-          data.directStream.referer,
-          data.directStream.origin
-        ),
+        proxiedUrl: buildProxyUrl(data.directStream.hlsUrl, ref, org),
+        seasons: proxiedSeasons,
       };
     }
 
