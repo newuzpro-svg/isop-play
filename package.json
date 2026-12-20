@@ -6,7 +6,8 @@
   "type": "commonjs",
   "scripts": {
     "start": "node server.js",
-    "dev": "node --watch server.js"
+    "dev": "node --watch server.js",
+    "sync": "node scripts/syncCatalog.js"
   },
   "dependencies": {
     "cheerio": "^1.0.0",
