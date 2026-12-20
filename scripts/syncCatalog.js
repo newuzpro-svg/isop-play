@@ -2,8 +2,12 @@ const fs = require('fs');
 const path = require('path');
 const { getMovies, getMovieDetails } = require('../src/scraper');
 
-const CATEGORIES = ['new', 'filmy', 'serialy', 'multfilmy'];
-const PAGES_PER_CATEGORY = 2;
+const CATEGORY_PAGES = {
+  new: 2,
+  filmy: 2,
+  serialy: 2,
+  multfilmy: 5,
+};
 const CONCURRENCY = 4;
 const OUT_PATH = path.join(__dirname, '..', 'data', 'catalog.json');
 
@@ -19,13 +23,13 @@ async function runPool(items, worker, limit = CONCURRENCY) {
 }
 
 async function main() {
-  const categories = {};
+  const rawCategories = {};
   const uniqueUrls = new Map();
 
-  for (const cat of CATEGORIES) {
+  for (const [cat, pages] of Object.entries(CATEGORY_PAGES)) {
     const collected = [];
     const seen = new Set();
-    for (let page = 1; page <= PAGES_PER_CATEGORY; page++) {
+    for (let page = 1; page <= pages; page++) {
       try {
         const res = await getMovies({ category: cat, page });
         for (const item of res.items || []) {
@@ -39,20 +43,26 @@ async function main() {
         console.warn(`[sync] ${cat} page ${page} failed:`, err.message);
       }
     }
-    categories[cat] = collected;
+    rawCategories[cat] = collected;
   }
 
   const urls = Array.from(uniqueUrls.keys());
   console.log(`[sync] Fetching details for ${urls.length} unique titles (concurrency=${CONCURRENCY})...`);
 
   const details = {};
-  let okCount = 0;
-  let datavexCount = 0;
+  let skippedNoHls = 0;
   let failCount = 0;
 
   await runPool(urls, async (url) => {
     try {
       const d = await getMovieDetails(url, { skipStream: true });
+      const datavexPlayers = (d.players || []).filter(
+        (p) => p && p.url && p.url.includes('datavex.ws')
+      );
+      if (datavexPlayers.length === 0) {
+        skippedNoHls++;
+        return;
+      }
       details[url] = {
         url: d.url,
         title: d.title,
@@ -62,18 +72,26 @@ async function main() {
         imdb: d.imdb,
         kp: d.kp,
         info: d.info,
-        players: d.players || [],
+        players: datavexPlayers,
         related: (d.related || []).slice(0, 8),
       };
-      okCount++;
-      if ((d.players || []).some((p) => p.url && p.url.includes('datavex.ws'))) {
-        datavexCount++;
-      }
     } catch (err) {
       failCount++;
       console.warn(`[sync] detail failed (${url}):`, err.message);
     }
   });
+
+  // Filter every category list to keep ONLY ad-free HLS titles
+  const categories = {};
+  for (const [cat, list] of Object.entries(rawCategories)) {
+    categories[cat] = list.filter((item) => Boolean(details[item.url]));
+    console.log(`[sync] Ad-free ${cat}: ${categories[cat].length}/${list.length}`);
+  }
+
+  // Filter related links inside details to ad-free items where possible
+  for (const d of Object.values(details)) {
+    d.related = (d.related || []).filter((r) => Boolean(details[r.url]));
+  }
 
   const snapshot = {
     updatedAt: new Date().toISOString(),
@@ -85,7 +103,7 @@ async function main() {
   fs.writeFileSync(OUT_PATH, JSON.stringify(snapshot), 'utf8');
   const sizeKb = Math.round(fs.statSync(OUT_PATH).size / 1024);
   console.log(
-    `[sync] Done! Saved ${OUT_PATH} (${sizeKb} KB). Details: ${okCount} ok (${datavexCount} with direct HLS provider), ${failCount} failed.`
+    `[sync] Done! Saved ${OUT_PATH} (${sizeKb} KB). Ad-free titles: ${Object.keys(details).length}, skipped (no direct HLS): ${skippedNoHls}, failed: ${failCount}.`
   );
 }
 
