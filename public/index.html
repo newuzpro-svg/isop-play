@@ -9,7 +9,7 @@
   <title>ISOP Cinema</title>
   <script src="https://telegram.org/js/telegram-web-app.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/hls.js@1.5.18/dist/hls.min.js"></script>
-  <link rel="stylesheet" href="/styles.css?v=3" />
+  <link rel="stylesheet" href="/styles.css?v=4" />
 </head>
 <body>
   <div id="app">
@@ -37,6 +37,59 @@
         <input id="search-input" type="search" placeholder="Kino yoki serial qidiring..." enterkeyhint="search" autocomplete="off" />
         <button id="search-clear" class="search-clear hidden" aria-label="Tozalash">✕</button>
       </div>
+    </div>
+
+    <!-- Scrollable Category Pills -->
+    <div class="category-strip" id="category-strip">
+      <button class="cat-pill active" data-cat="new">🆕 Yangi</button>
+      <button class="cat-pill" data-cat="filmy">🔥 Filmlar</button>
+      <button class="cat-pill" data-cat="serialy">📺 Seriallar</button>
+      <button class="cat-pill" data-cat="multfilmy">🎨 Multfilmlar</button>
+      <button class="cat-pill" data-cat="anime">⛩ Anime</button>
+      <button class="cat-pill" data-cat="top">⭐ Top</button>
+    </div>
+
+    <!-- Compact Filter Toolbar -->
+    <div class="filter-bar" id="filter-bar">
+      <select id="filter-genre" class="filter-select" aria-label="Janr">
+        <option value="">Barcha janrlar</option>
+        <option value="boevik">Jangari</option>
+        <option value="komedija">Komediya</option>
+        <option value="drama">Drama</option>
+        <option value="triller">Triller</option>
+        <option value="fantastika">Fantastika</option>
+        <option value="uzhasy">Qo‘rqinchli</option>
+        <option value="prikljuchenija">Sarguzasht</option>
+        <option value="melodrama">Melodrama</option>
+        <option value="detektiv">Detektiv</option>
+        <option value="kriminal">Kriminal</option>
+        <option value="fjentezi">Fentezi</option>
+        <option value="semejnyj">Oilaviy</option>
+        <option value="istorija">Tarixiy</option>
+        <option value="biografija">Biografiya</option>
+        <option value="voennyj">Harbiy</option>
+        <option value="sport">Sport</option>
+      </select>
+      <select id="filter-year" class="filter-select" aria-label="Yil">
+        <option value="">Barcha yillar</option>
+        <option value="2026">2026</option>
+        <option value="2025">2025</option>
+        <option value="2024">2024</option>
+        <option value="2023">2023</option>
+        <option value="2022">2022</option>
+        <option value="2021">2021</option>
+        <option value="2020">2020</option>
+        <option value="2015-2019">2015–2019</option>
+        <option value="2010-2014">2010–2014</option>
+        <option value="2000-2009">2000–2009</option>
+        <option value="older">2000 dan oldin</option>
+      </select>
+      <select id="filter-sort" class="filter-select" aria-label="Saralash">
+        <option value="newest">Saralash: Yangi</option>
+        <option value="rating">Reyting ⭐</option>
+        <option value="year">Yili bo‘yicha</option>
+      </select>
+      <button id="filter-reset" class="filter-reset hidden" aria-label="Filtrlarni tozalash" title="Tozalash">✕</button>
     </div>
 
     <!-- Main Catalog View -->
@@ -70,8 +123,10 @@
         <p id="empty-text">Hech narsa topilmadi</p>
       </div>
 
-      <div id="load-more-wrap" class="load-more-wrap hidden">
-        <button id="btn-load-more" class="btn-secondary">Yana yuklash</button>
+      <div id="pagination-bar" class="pagination-bar hidden">
+        <button id="page-prev" class="page-btn nav">← Oldingi</button>
+        <div id="page-numbers" class="page-numbers"></div>
+        <button id="page-next" class="page-btn nav">Keyingi →</button>
       </div>
     </main>
 
@@ -242,7 +297,7 @@
     </div>
   </div>
 
-  <script src="/player.js?v=3"></script>
-  <script src="/app.js?v=3"></script>
+  <script src="/player.js?v=4"></script>
+  <script src="/app.js?v=4"></script>
 </body>
 </html>
