@@ -2,7 +2,7 @@ const cheerio = require('cheerio');
 
 const BASE_URL = (process.env.SOURCE_BASE || 'https://hdrezka.film').replace(/\/+$/, '');
 const UA =
-  'Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36';
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
 
 // Simple in-memory TTL cache to keep responses fast and reduce requests to source
 const cache = new Map();
@@ -30,18 +30,91 @@ function absolutize(url, base = BASE_URL) {
   return base + (url.startsWith('/') ? '' : '/') + url;
 }
 
-async function fetchHtml(url, referer = BASE_URL + '/') {
-  const res = await fetch(url, {
-    headers: {
-      'User-Agent': UA,
-      'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
-      'Accept-Language': 'ru-RU,ru;q=0.9,en-US;q=0.8,en;q=0.7',
-      'Referer': referer,
-    },
-    signal: AbortSignal.timeout(15000),
+function normalizeSourceUrl(url) {
+  if (!url) return '';
+  try {
+    const parsed = new URL(absolutize(url));
+    if (/(^|\.)hdrezka\.(inc|film|ag|co|me)$/i.test(parsed.hostname)) {
+      return `${BASE_URL}${parsed.pathname}${parsed.search}`;
+    }
+    return parsed.href;
+  } catch {
+    return absolutize(url);
+  }
+}
+
+async function fetchHtml(url, referer = BASE_URL + '/', retries = 2) {
+  const headers = {
+    'User-Agent': UA,
+    'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8',
+    'Accept-Language': 'ru-RU,ru;q=0.9,en-US;q=0.8,en;q=0.7',
+    'Cache-Control': 'no-cache',
+    'Pragma': 'no-cache',
+    'Upgrade-Insecure-Requests': '1',
+    'Sec-Fetch-Dest': 'document',
+    'Sec-Fetch-Mode': 'navigate',
+    'Sec-Fetch-Site': 'same-origin',
+    'Referer': referer,
+  };
+
+  let lastErr;
+  for (let attempt = 0; attempt <= retries; attempt++) {
+    try {
+      const res = await fetch(url, {
+        headers,
+        redirect: 'follow',
+        signal: AbortSignal.timeout(15000),
+      });
+      if (res.ok) return res.text();
+      lastErr = new Error(`HTTP ${res.status} for ${url}`);
+      // Retry only on transient server/rate errors
+      if (![429, 502, 503, 504].includes(res.status) || attempt === retries) {
+        throw lastErr;
+      }
+      await new Promise((r) => setTimeout(r, 800 * (attempt + 1)));
+    } catch (err) {
+      lastErr = err;
+      if (attempt === retries) throw lastErr;
+      await new Promise((r) => setTimeout(r, 800 * (attempt + 1)));
+    }
+  }
+  throw lastErr;
+}
+
+function parseRssFeed(xml) {
+  const $ = cheerio.load(xml, { xmlMode: true });
+  const items = [];
+
+  $('item').each((_, el) => {
+    const $el = $(el);
+    const title = $el.find('title').first().text().trim();
+    const rawLink = $el.find('link').first().text().trim() || $el.find('guid').first().text().trim();
+    const url = normalizeSourceUrl(rawLink);
+    const catText = $el.find('category').first().text().trim();
+    const yearMatch = catText.match(/\b(19|20)\d{2}\b/);
+    const year = yearMatch ? yearMatch[0] : '';
+    const idMatch = url.match(/\/(\d+)-/);
+    const id = idMatch ? idMatch[1] : '';
+
+    let type = 'Фильм';
+    if (/сериал/i.test(catText)) type = 'Сериал';
+    else if (/мульт/i.test(catText)) type = 'Мультфильм';
+    else if (/аниме/i.test(catText)) type = 'Аниме';
+
+    if (url && title) {
+      items.push({
+        id,
+        title,
+        url,
+        poster: '',
+        type,
+        misc: catText,
+        year,
+      });
+    }
   });
-  if (!res.ok) throw new Error(`HTTP ${res.status} for ${url}`);
-  return res.text();
+
+  return { items, hasNext: false, source: 'rss' };
 }
 
 function parseListPage(html) {
@@ -97,14 +170,40 @@ async function getMovies({ category = 'new', page = 1 } = {}) {
   const cached = getCache(cacheKey);
   if (cached) return cached;
 
-  const html = await fetchHtml(targetUrl);
-  const result = {
-    category,
-    page: safePage,
-    ...parseListPage(html),
-  };
-  setCache(cacheKey, result, 5 * 60 * 1000);
-  return result;
+  try {
+    const html = await fetchHtml(targetUrl);
+    const result = {
+      category,
+      page: safePage,
+      ...parseListPage(html),
+    };
+    setCache(cacheKey, result, 5 * 60 * 1000);
+    return result;
+  } catch (err) {
+    // Fallback to RSS feed when HTML returns 403/503 (e.g. Cloudflare datacenter rate-limit)
+    if (safePage === 1 && /HTTP (403|503|429)/.test(err.message)) {
+      console.warn(`[scraper] HTML blocked (${err.message}), trying RSS fallback...`);
+      try {
+        const rssUrl = `${BASE_URL}${basePath}rss.xml`;
+        const rssXml = await fetchHtml(rssUrl);
+        const rssResult = {
+          category,
+          page: 1,
+          ...parseRssFeed(rssXml),
+        };
+        if (rssResult.items.length > 0) {
+          setCache(cacheKey, rssResult, 5 * 60 * 1000);
+          return rssResult;
+        }
+      } catch (rssErr) {
+        console.warn('[scraper] RSS fallback also failed:', rssErr.message);
+      }
+      throw new Error(
+        `hdrezka.film server IP ni vaqtincha blokladi (${err.message}). Render’ning bepul serveri (Cloudflare) cheklangan bo‘lishi mumkin.`
+      );
+    }
+    throw err;
+  }
 }
 
 /**
