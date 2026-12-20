@@ -39,7 +39,10 @@ app.get('/api/movies', async (req, res) => {
   try {
     const category = String(req.query.category || 'new');
     const page = parseInt(req.query.page, 10) || 1;
-    const data = await getMovies({ category, page });
+    const genre = String(req.query.genre || '').trim();
+    const year = String(req.query.year || '').trim();
+    const sort = String(req.query.sort || 'newest').trim();
+    const data = await getMovies({ category, page, genre, year, sort });
     res.json(data);
   } catch (err) {
     console.error('[/api/movies]', err.message);
