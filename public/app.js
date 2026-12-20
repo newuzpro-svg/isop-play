@@ -122,15 +122,14 @@
     if (path) path.setAttribute('fill', saved ? 'currentColor' : 'none');
   }
 
-  // Fallback callback when primary HLS player errors
+  // Retry callback when HLS player errors (never switch to ad-filled third-party iframes)
   const player = new window.CinemaPlayer(() => {
-    if (!activeMovieDetail || !activeMovieDetail.players?.length) return;
-    const nextIdx = activeMovieDetail.players.findIndex((p) => !p.hasDirectStream);
-    if (nextIdx >= 0) {
-      selectSource('iframe', nextIdx);
-    } else {
-      selectSource('iframe', 0);
-    }
+    if (!activeMovieDetail?.directStream?.proxiedUrl) return;
+    player.playHls(activeMovieDetail.directStream.proxiedUrl, {
+      url: activeMovieDetail.url,
+      title: activeMovieDetail.title,
+      poster: activeMovieDetail.poster,
+    });
   });
 
   function renderContinueWatching() {
@@ -375,28 +374,16 @@
     sourceSwitcher.innerHTML = '';
 
     const sources = [];
-    const hasDirectHls = Boolean(detail.directStream && detail.directStream.proxiedUrl);
-
-    if (hasDirectHls) {
-      // Ad-free direct HLS player only — hide third-party ad-filled iframes
+    if (detail.directStream && detail.directStream.proxiedUrl) {
       sources.push({
         kind: 'hls',
         label: '⚡ HD Player (Reklamasiz)',
         url: detail.directStream.proxiedUrl,
       });
-    } else {
-      (detail.players || []).forEach((p, idx) => {
-        sources.push({
-          kind: 'iframe',
-          label: p.name || `Pleyer ${idx + 1}`,
-          url: p.url,
-          idx,
-        });
-      });
     }
 
     if (!sources.length) {
-      sourceSwitcher.innerHTML = '<span style="color:#9aa3b8;font-size:13px;">Player topilmadi</span>';
+      sourceSwitcher.innerHTML = '<span style="color:#9aa3b8;font-size:13px;">Reklamasiz oqim mavjud emas</span>';
       return sources;
     }
 
@@ -409,15 +396,11 @@
         sourceSwitcher.querySelectorAll('.source-chip').forEach((c, ci) => {
           c.classList.toggle('active', ci === i);
         });
-        if (src.kind === 'hls') {
-          player.playHls(src.url, {
-            url: detail.url,
-            title: detail.title,
-            poster: detail.poster,
-          });
-        } else {
-          player.playIframe(src.url, src.label);
-        }
+        player.playHls(src.url, {
+          url: detail.url,
+          title: detail.title,
+          poster: detail.poster,
+        });
       });
       sourceSwitcher.appendChild(btn);
     });
@@ -527,18 +510,17 @@
       renderEpisodesBar(detail);
 
       const sources = renderSourceChips(detail);
-      if (sources.length > 0) {
-        if (sources[0].kind === 'hls') {
-          player.playHls(sources[0].url, {
-            url: detail.url,
-            title: detail.title,
-            poster: detail.poster,
-          });
-        } else {
-          player.playIframe(sources[0].url, sources[0].label);
-        }
+      const retryBtn = document.getElementById('btn-switch-fallback');
+      if (sources.length > 0 && sources[0].kind === 'hls') {
+        if (retryBtn) retryBtn.classList.remove('hidden');
+        player.playHls(sources[0].url, {
+          url: detail.url,
+          title: detail.title,
+          poster: detail.poster,
+        });
       } else {
-        player.showError('Ushbu kino uchun player topilmadi.');
+        if (retryBtn) retryBtn.classList.add('hidden');
+        player.showError('Ushbu kino uchun reklamasiz oqim topilmadi.');
       }
     } catch (err) {
       modalTitle.textContent = 'Xatolik';
