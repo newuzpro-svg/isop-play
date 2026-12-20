@@ -14,13 +14,20 @@
     new: '🆕 Yangi kinolar',
     filmy: '🔥 Filmlar',
     serialy: '📺 Seriallar',
+    multfilmy: '🎨 Multfilmlar',
+    anime: '⛩ Anime',
+    top: '⭐ Top kinolar',
     search: '🔍 Qidiruv',
     favs: '❤️ Saqlanganlar',
   };
 
   let currentTab = 'new';
+  let currentCategory = 'new';
   let currentPage = 1;
   let currentQuery = '';
+  let currentGenre = '';
+  let currentYear = '';
+  let currentSort = 'newest';
   let hasNext = false;
   let isLoading = false;
   let loadedItems = [];
@@ -34,8 +41,16 @@
   const loader = document.getElementById('catalog-loader');
   const emptyState = document.getElementById('catalog-empty');
   const emptyText = document.getElementById('empty-text');
-  const loadMoreWrap = document.getElementById('load-more-wrap');
-  const btnLoadMore = document.getElementById('btn-load-more');
+  const paginationBar = document.getElementById('pagination-bar');
+  const pagePrev = document.getElementById('page-prev');
+  const pageNext = document.getElementById('page-next');
+  const pageNumbers = document.getElementById('page-numbers');
+  const categoryStrip = document.getElementById('category-strip');
+  const filterBar = document.getElementById('filter-bar');
+  const filterGenre = document.getElementById('filter-genre');
+  const filterYear = document.getElementById('filter-year');
+  const filterSort = document.getElementById('filter-sort');
+  const filterReset = document.getElementById('filter-reset');
   const btnRefresh = document.getElementById('btn-refresh');
   const searchInput = document.getElementById('search-input');
   const searchClear = document.getElementById('search-clear');
@@ -59,19 +74,19 @@
     return `/api/img-proxy?url=${encodeURIComponent(url)}`;
   }
 
-  function posterImgAttrs(url, alt) {
-    const safeUrl = escapeHtml(url || '');
-    const safeProxy = escapeHtml(proxyImg(url));
-    const safeAlt = escapeHtml(alt || '');
-    return `src="${safeUrl}" referrerpolicy="no-referrer" loading="lazy" alt="${safeAlt}" data-proxy="${safeProxy}" onerror="if(!this.dataset.retried&&this.dataset.proxy){this.dataset.retried='1';this.src=this.dataset.proxy;}else{this.style.opacity='0.2';}"`;
-  }
-
   function escapeHtml(str) {
     return String(str || '')
       .replace(/&/g, '&amp;')
       .replace(/</g, '&lt;')
       .replace(/>/g, '&gt;')
       .replace(/"/g, '&quot;');
+  }
+
+  function posterImgAttrs(url, alt) {
+    const safeUrl = escapeHtml(url || '');
+    const safeProxy = escapeHtml(proxyImg(url));
+    const safeAlt = escapeHtml(alt || '');
+    return `src="${safeUrl}" referrerpolicy="no-referrer" loading="lazy" alt="${safeAlt}" data-proxy="${safeProxy}" onerror="if(!this.dataset.retried&&this.dataset.proxy){this.dataset.retried='1';this.src=this.dataset.proxy;}else{this.style.opacity='0.2';}"`;
   }
 
   function loadFavs() {
@@ -102,6 +117,7 @@
         poster: movie.poster,
         type: movie.type || 'Фильм',
         misc: movie.misc || '',
+        rating: movie.rating || '',
       });
     }
     saveFavs(list);
@@ -163,6 +179,10 @@
       if (!res.ok) return null;
       const html = await res.text();
 
+      const titleMatch = html.match(/<title>([^<]+)<\/title>/i);
+      const rawTitle = titleMatch ? titleMatch[1].trim() : '';
+      const ruTitle = rawTitle && !/^player$/i.test(rawTitle) ? rawTitle : '';
+
       let hlsUrl = '';
       const hlsMatch =
         html.match(/source\s*:\s*\{[\s\S]*?hls\s*:\s*["'](https?:\/\/[^"']+\.m3u8[^"']*)["']/i) ||
@@ -200,7 +220,7 @@
       }
 
       if (!hlsUrl) return null;
-      return { hlsUrl, playUrl: hlsUrl, seasons };
+      return { hlsUrl, playUrl: hlsUrl, seasons, ruTitle };
     } catch {
       return null;
     }
@@ -216,8 +236,24 @@
     });
   });
 
+  function updateFilterResetVisibility() {
+    const dirty = Boolean(currentGenre || currentYear || currentSort !== 'newest');
+    filterReset.classList.toggle('hidden', !dirty);
+  }
+
+  function syncCategoryAndNavUI() {
+    categoryStrip.querySelectorAll('.cat-pill').forEach((btn) => {
+      btn.classList.toggle('active', !currentQuery && currentTab !== 'favs' && btn.dataset.cat === currentCategory);
+    });
+    document.querySelectorAll('.nav-item').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.tab === currentTab);
+    });
+    const showFilters = currentTab !== 'favs' && !currentQuery;
+    filterBar.classList.toggle('hidden', !showFilters);
+  }
+
   function renderContinueWatching() {
-    if (currentTab !== 'new' || currentQuery) {
+    if (currentTab !== 'new' || currentQuery || currentPage > 1 || currentGenre || currentYear) {
       continueSection.classList.add('hidden');
       return;
     }
@@ -257,10 +293,12 @@
   function createMovieCard(movie) {
     const card = document.createElement('div');
     card.className = 'movie-card';
+    const ratingHtml = movie.rating ? `<span class="rating-badge">★ ${escapeHtml(movie.rating)}</span>` : '';
     card.innerHTML = `
       <div class="movie-poster">
         <img ${posterImgAttrs(movie.poster, movie.title)} />
         <span class="poster-badge">${escapeHtml(movie.type || 'Фильм')}</span>
+        ${ratingHtml}
         <div class="poster-play">
           <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor"><polygon points="7 4 20 12 7 20 7 4"/></svg>
         </div>
@@ -274,19 +312,49 @@
     return card;
   }
 
-  function renderGrid(items, append = false) {
-    if (!append) movieGrid.innerHTML = '';
+  function renderGrid(items) {
+    movieGrid.innerHTML = '';
     items.forEach((m) => movieGrid.appendChild(createMovieCard(m)));
-    sectionCount.textContent = loadedItems.length ? `${loadedItems.length} ta` : '';
+    sectionCount.textContent = items.length ? `${currentPage}-bet • ${items.length} ta` : '';
+  }
+
+  function renderPagination() {
+    if (currentTab === 'favs' || (currentPage === 1 && !hasNext) || loadedItems.length === 0) {
+      paginationBar.classList.add('hidden');
+      return;
+    }
+
+    pagePrev.disabled = currentPage <= 1;
+    pageNext.disabled = !hasNext;
+
+    const startPage = Math.max(1, currentPage - 2);
+    const endPage = hasNext ? currentPage + 2 : currentPage;
+    pageNumbers.innerHTML = '';
+
+    for (let p = startPage; p <= endPage; p++) {
+      const btn = document.createElement('button');
+      btn.className = 'page-btn' + (p === currentPage ? ' active' : '');
+      btn.textContent = String(p);
+      btn.addEventListener('click', () => {
+        if (p !== currentPage && !isLoading) {
+          currentPage = p;
+          loadCatalog({ scrollTop: true });
+        }
+      });
+      pageNumbers.appendChild(btn);
+    }
+
+    paginationBar.classList.remove('hidden');
   }
 
   function renderFavs() {
     const favs = loadFavs();
     loadedItems = favs;
     hasNext = false;
-    loadMoreWrap.classList.add('hidden');
+    paginationBar.classList.add('hidden');
     loader.classList.add('hidden');
     continueSection.classList.add('hidden');
+    syncCategoryAndNavUI();
 
     if (!favs.length) {
       movieGrid.innerHTML = '';
@@ -297,55 +365,67 @@
     }
 
     emptyState.classList.add('hidden');
-    renderGrid(favs, false);
+    renderGrid(favs);
+    sectionCount.textContent = `${favs.length} ta`;
   }
 
-  async function loadCatalog({ reset = false } = {}) {
+  async function loadCatalog({ scrollTop = false } = {}) {
     if (isLoading) return;
     if (currentTab === 'favs') {
       renderFavs();
       return;
     }
 
-    if (reset) {
-      currentPage = 1;
-      loadedItems = [];
-      movieGrid.innerHTML = '';
-      emptyState.classList.add('hidden');
-      loadMoreWrap.classList.add('hidden');
-    }
-
+    syncCategoryAndNavUI();
+    updateFilterResetVisibility();
     isLoading = true;
+    movieGrid.innerHTML = '';
+    emptyState.classList.add('hidden');
+    paginationBar.classList.add('hidden');
     loader.classList.remove('hidden');
     renderContinueWatching();
+
+    if (scrollTop) {
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
 
     try {
       let res;
       if (currentQuery) {
-        res = await fetch(`/api/search?q=${encodeURIComponent(currentQuery)}&page=${currentPage}`);
+        res = await fetch(
+          `/api/search?q=${encodeURIComponent(currentQuery)}&page=${currentPage}`
+        );
       } else {
-        const cat = ['new', 'filmy', 'serialy'].includes(currentTab) ? currentTab : 'new';
-        res = await fetch(`/api/movies?category=${encodeURIComponent(cat)}&page=${currentPage}`);
+        const params = new URLSearchParams({
+          category: currentCategory || 'new',
+          page: String(currentPage),
+        });
+        if (currentGenre) params.set('genre', currentGenre);
+        if (currentYear) params.set('year', currentYear);
+        if (currentSort) params.set('sort', currentSort);
+        res = await fetch(`/api/movies?${params.toString()}`);
       }
 
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = await res.json();
       const newItems = data.items || [];
-      loadedItems = reset ? newItems : loadedItems.concat(newItems);
-      hasNext = Boolean(data.hasNext && newItems.length > 0);
+      loadedItems = newItems;
+      hasNext = Boolean(data.hasNext);
 
       if (loadedItems.length === 0) {
+        sectionCount.textContent = '';
         emptyText.textContent = currentQuery
           ? `"${currentQuery}" bo‘yicha hech narsa topilmadi`
-          : 'Kinolar topilmadi';
+          : 'Bu filtr bo‘yicha kinolar topilmadi';
         emptyState.classList.remove('hidden');
       } else {
         emptyState.classList.add('hidden');
-        renderGrid(newItems, !reset);
+        renderGrid(loadedItems);
       }
 
-      loadMoreWrap.classList.toggle('hidden', !hasNext);
+      renderPagination();
     } catch (err) {
+      sectionCount.textContent = '';
       emptyText.textContent = `Yuklashda xatolik: ${err.message}`;
       emptyState.classList.remove('hidden');
     } finally {
@@ -354,13 +434,21 @@
     }
   }
 
+  function selectCategory(cat) {
+    currentCategory = cat;
+    currentTab = ['new', 'filmy', 'serialy'].includes(cat) ? cat : 'new';
+    currentQuery = '';
+    searchInput.value = '';
+    searchClear.classList.add('hidden');
+    currentPage = 1;
+    sectionTitle.textContent = CATEGORY_TITLES[cat] || CATEGORY_TITLES.new;
+    loadCatalog({ scrollTop: true });
+  }
+
   function switchTab(tab) {
     currentTab = tab;
-    document.querySelectorAll('.nav-item').forEach((btn) => {
-      btn.classList.toggle('active', btn.dataset.tab === tab);
-    });
-
     if (tab === 'search') {
+      syncCategoryAndNavUI();
       sectionTitle.textContent = CATEGORY_TITLES.search;
       searchInput.focus();
       if (!currentQuery) {
@@ -368,21 +456,23 @@
         sectionCount.textContent = '';
         emptyText.textContent = 'Kino nomini yuqoriga yozib qidiring 🔍';
         emptyState.classList.remove('hidden');
-        loadMoreWrap.classList.add('hidden');
+        paginationBar.classList.add('hidden');
         continueSection.classList.add('hidden');
         return;
       }
-    } else {
-      if (tab !== 'search') {
-        currentQuery = '';
-        searchInput.value = '';
-        searchClear.classList.add('hidden');
-      }
-      sectionTitle.textContent = CATEGORY_TITLES[tab] || CATEGORY_TITLES.new;
+      currentPage = 1;
+      loadCatalog({ scrollTop: true });
+      return;
     }
 
-    loadCatalog({ reset: true });
-    window.scrollTo({ top: 0, behavior: 'smooth' });
+    if (tab === 'favs') {
+      sectionTitle.textContent = CATEGORY_TITLES.favs;
+      renderFavs();
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+      return;
+    }
+
+    selectCategory(tab);
   }
 
   function renderEpisodesBar(detail) {
@@ -502,9 +592,7 @@
     const infoRows = Object.entries(detail.info || {})
       .filter(([k]) => !/рейтинг/i.test(k))
       .slice(0, 8)
-      .map(
-        ([k, v]) => `<tr><td>${escapeHtml(k)}</td><td>${escapeHtml(v)}</td></tr>`
-      )
+      .map(([k, v]) => `<tr><td>${escapeHtml(k)}</td><td>${escapeHtml(v)}</td></tr>`)
       .join('');
 
     movieDetails.innerHTML = `
@@ -520,7 +608,6 @@
       ${infoRows ? `<table class="info-table">${infoRows}</table>` : ''}
     `;
 
-    // Related
     const rel = detail.related || [];
     if (rel.length) {
       relatedList.innerHTML = rel
@@ -578,12 +665,16 @@
       updateFavButton();
       renderMovieDetails(detail);
 
-      // Extract direct HLS right on the user's phone first (bypasses Render geo-block & ads!)
       player.setLoading(true, 'Reklamasiz HD oqim ochilmoqda...');
       const dvPlayer = (detail.players || []).find((p) => p && p.url && p.url.includes('datavex.ws'));
       const clientStream = dvPlayer ? await extractDirectStreamClient(dvPlayer.url) : null;
 
       if (clientStream && clientStream.hlsUrl) {
+        if (clientStream.ruTitle && /^[a-z0-9\s:.,'!?&()\-]+$/i.test(detail.title)) {
+          detail.title = clientStream.ruTitle;
+          modalTitle.textContent = detail.title;
+          renderMovieDetails(detail);
+        }
         detail.activeStream = {
           playUrl: clientStream.hlsUrl,
           seasons: clientStream.seasons,
@@ -643,6 +734,53 @@
     btn.addEventListener('click', () => switchTab(btn.dataset.tab));
   });
 
+  categoryStrip.querySelectorAll('.cat-pill').forEach((btn) => {
+    btn.addEventListener('click', () => selectCategory(btn.dataset.cat));
+  });
+
+  filterGenre.addEventListener('change', () => {
+    currentGenre = filterGenre.value;
+    currentPage = 1;
+    loadCatalog({ scrollTop: true });
+  });
+
+  filterYear.addEventListener('change', () => {
+    currentYear = filterYear.value;
+    currentPage = 1;
+    loadCatalog({ scrollTop: true });
+  });
+
+  filterSort.addEventListener('change', () => {
+    currentSort = filterSort.value;
+    currentPage = 1;
+    loadCatalog({ scrollTop: true });
+  });
+
+  filterReset.addEventListener('click', () => {
+    currentGenre = '';
+    currentYear = '';
+    currentSort = 'newest';
+    filterGenre.value = '';
+    filterYear.value = '';
+    filterSort.value = 'newest';
+    currentPage = 1;
+    loadCatalog({ scrollTop: true });
+  });
+
+  pagePrev.addEventListener('click', () => {
+    if (currentPage > 1 && !isLoading) {
+      currentPage -= 1;
+      loadCatalog({ scrollTop: true });
+    }
+  });
+
+  pageNext.addEventListener('click', () => {
+    if (hasNext && !isLoading) {
+      currentPage += 1;
+      loadCatalog({ scrollTop: true });
+    }
+  });
+
   modalBack.addEventListener('click', closeModal);
   if (tg?.BackButton) {
     tg.BackButton.onClick(() => {
@@ -658,18 +796,12 @@
         poster: activeMovieDetail.poster,
         type: 'Фильм',
         misc: activeMovieDetail.info?.['Дата выхода'] || '',
+        rating: activeMovieDetail.imdb || activeMovieDetail.kp || '',
       });
     }
   });
 
-  btnLoadMore.addEventListener('click', () => {
-    if (hasNext && !isLoading) {
-      currentPage += 1;
-      loadCatalog({ reset: false });
-    }
-  });
-
-  btnRefresh.addEventListener('click', () => loadCatalog({ reset: true }));
+  btnRefresh.addEventListener('click', () => loadCatalog({ scrollTop: false }));
 
   btnClearHistory.addEventListener('click', () => {
     if (window.clearWatchHistory) window.clearWatchHistory();
@@ -683,11 +815,12 @@
     clearTimeout(searchTimer);
     searchTimer = setTimeout(() => {
       currentQuery = val;
+      currentPage = 1;
       if (val) {
         sectionTitle.textContent = `🔍 "${val}"`;
-        loadCatalog({ reset: true });
+        loadCatalog({ scrollTop: true });
       } else {
-        switchTab(currentTab === 'search' ? 'new' : currentTab);
+        selectCategory(currentCategory || 'new');
       }
     }, 450);
   });
@@ -698,9 +831,10 @@
       const val = searchInput.value.trim();
       if (val) {
         currentQuery = val;
+        currentPage = 1;
         sectionTitle.textContent = `🔍 "${val}"`;
         searchInput.blur();
-        loadCatalog({ reset: true });
+        loadCatalog({ scrollTop: true });
       }
     }
   });
@@ -709,7 +843,8 @@
     searchInput.value = '';
     currentQuery = '';
     searchClear.classList.add('hidden');
-    switchTab('new');
+    currentPage = 1;
+    selectCategory(currentCategory || 'new');
   });
 
   // Initial load + deep-link support (?movie=... or ?cat=...)
@@ -717,10 +852,10 @@
   const initialCat = params.get('cat');
   const initialMovie = params.get('movie');
 
-  if (initialCat && ['new', 'filmy', 'serialy'].includes(initialCat)) {
-    switchTab(initialCat);
+  if (initialCat && ['new', 'filmy', 'serialy', 'multfilmy', 'anime', 'top'].includes(initialCat)) {
+    selectCategory(initialCat);
   } else {
-    loadCatalog({ reset: true });
+    loadCatalog({ scrollTop: false });
   }
 
   if (initialMovie) {
