@@ -15,13 +15,13 @@ const app = express();
 app.use(cors());
 app.use(express.json());
 
-// Static Telegram Mini App frontend
+// Static Telegram Mini App frontend (no-store prevents stale WebView cache on mobile)
 app.use(
   express.static(path.join(__dirname, 'public'), {
-    maxAge: '1h',
+    maxAge: 0,
     setHeaders: (res, filePath) => {
-      if (filePath.endsWith('.html')) {
-        res.setHeader('Cache-Control', 'no-cache');
+      if (/\.(html|js|css)$/i.test(filePath)) {
+        res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
       }
     },
   })
