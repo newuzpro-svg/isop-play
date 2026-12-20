@@ -249,7 +249,7 @@ async function getGlobalMovieDetails(imdbSpec) {
     players: [
       {
         name: 'HD Player',
-        url: `https://api.datavex.ws/embed/imdb/${imdbId}`,
+        url: `https://api.kinogram.best/embed/imdb/${imdbId}`,
         type: 'hls',
       },
     ],
