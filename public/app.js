@@ -1,0 +1,566 @@
+(function () {
+  const tg = window.Telegram?.WebApp;
+  if (tg) {
+    tg.ready();
+    tg.expand();
+    try {
+      tg.setHeaderColor('#090a0f');
+      tg.setBackgroundColor('#090a0f');
+    } catch {}
+  }
+
+  const FAVS_KEY = 'hdrezka_favorites_v1';
+  const CATEGORY_TITLES = {
+    new: '🆕 Yangi kinolar',
+    filmy: '🔥 Filmlar',
+    serialy: '📺 Seriallar',
+    search: '🔍 Qidiruv',
+    favs: '❤️ Saqlanganlar',
+  };
+
+  let currentTab = 'new';
+  let currentPage = 1;
+  let currentQuery = '';
+  let hasNext = false;
+  let isLoading = false;
+  let loadedItems = [];
+  let activeMovieDetail = null;
+  let activeSourceIdx = 0;
+
+  // DOM refs
+  const movieGrid = document.getElementById('movie-grid');
+  const sectionTitle = document.getElementById('section-title');
+  const sectionCount = document.getElementById('section-count');
+  const loader = document.getElementById('catalog-loader');
+  const emptyState = document.getElementById('catalog-empty');
+  const emptyText = document.getElementById('empty-text');
+  const loadMoreWrap = document.getElementById('load-more-wrap');
+  const btnLoadMore = document.getElementById('btn-load-more');
+  const btnRefresh = document.getElementById('btn-refresh');
+  const searchInput = document.getElementById('search-input');
+  const searchClear = document.getElementById('search-clear');
+  const continueSection = document.getElementById('continue-section');
+  const continueList = document.getElementById('continue-list');
+  const btnClearHistory = document.getElementById('btn-clear-history');
+
+  const modal = document.getElementById('player-modal');
+  const modalBack = document.getElementById('modal-back');
+  const modalTitle = document.getElementById('modal-title');
+  const modalSubtitle = document.getElementById('modal-subtitle');
+  const btnFav = document.getElementById('btn-fav');
+  const sourceSwitcher = document.getElementById('source-switcher');
+  const movieDetails = document.getElementById('movie-details');
+  const relatedSection = document.getElementById('related-section');
+  const relatedList = document.getElementById('related-list');
+
+  function proxyImg(url) {
+    if (!url) return '';
+    return `/api/img-proxy?url=${encodeURIComponent(url)}`;
+  }
+
+  function escapeHtml(str) {
+    return String(str || '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }
+
+  function loadFavs() {
+    try {
+      return JSON.parse(localStorage.getItem(FAVS_KEY) || '[]');
+    } catch {
+      return [];
+    }
+  }
+
+  function saveFavs(list) {
+    localStorage.setItem(FAVS_KEY, JSON.stringify(list));
+  }
+
+  function isFav(url) {
+    return loadFavs().some((x) => x.url === url);
+  }
+
+  function toggleFav(movie) {
+    const list = loadFavs();
+    const idx = list.findIndex((x) => x.url === movie.url);
+    if (idx >= 0) {
+      list.splice(idx, 1);
+    } else {
+      list.unshift({
+        url: movie.url,
+        title: movie.title,
+        poster: movie.poster,
+        type: movie.type || 'Фильм',
+        misc: movie.misc || '',
+      });
+    }
+    saveFavs(list);
+    updateFavButton();
+    if (tg?.HapticFeedback) {
+      try {
+        tg.HapticFeedback.impactOccurred('light');
+      } catch {}
+    }
+    if (currentTab === 'favs') renderFavs();
+  }
+
+  function updateFavButton() {
+    if (!activeMovieDetail) return;
+    const saved = isFav(activeMovieDetail.url);
+    btnFav.classList.toggle('active', saved);
+    const path = btnFav.querySelector('path');
+    if (path) path.setAttribute('fill', saved ? 'currentColor' : 'none');
+  }
+
+  // Fallback callback when primary HLS player errors
+  const player = new window.CinemaPlayer(() => {
+    if (!activeMovieDetail || !activeMovieDetail.players?.length) return;
+    const nextIdx = activeMovieDetail.players.findIndex((p) => !p.hasDirectStream);
+    if (nextIdx >= 0) {
+      selectSource('iframe', nextIdx);
+    } else {
+      selectSource('iframe', 0);
+    }
+  });
+
+  function renderContinueWatching() {
+    if (currentTab !== 'new' || currentQuery) {
+      continueSection.classList.add('hidden');
+      return;
+    }
+    const hist = window.loadWatchHistory ? window.loadWatchHistory() : {};
+    const entries = Object.entries(hist)
+      .map(([url, data]) => ({ url, ...data }))
+      .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))
+      .slice(0, 10);
+
+    if (!entries.length) {
+      continueSection.classList.add('hidden');
+      return;
+    }
+
+    continueList.innerHTML = entries
+      .map((item) => {
+        const pct = item.duration ? Math.min(100, Math.round((item.time / item.duration) * 100)) : 0;
+        return `
+          <div class="continue-card" data-url="${escapeHtml(item.url)}">
+            <div class="continue-poster">
+              <img src="${escapeHtml(proxyImg(item.poster))}" loading="lazy" alt="${escapeHtml(item.title)}" />
+              <div class="continue-bar"><i style="width:${pct}%"></i></div>
+            </div>
+            <div class="continue-title">${escapeHtml(item.title)}</div>
+          </div>
+        `;
+      })
+      .join('');
+
+    continueList.querySelectorAll('.continue-card').forEach((el) => {
+      el.addEventListener('click', () => openMovie(el.dataset.url));
+    });
+
+    continueSection.classList.remove('hidden');
+  }
+
+  function createMovieCard(movie) {
+    const card = document.createElement('div');
+    card.className = 'movie-card';
+    card.innerHTML = `
+      <div class="movie-poster">
+        <img src="${escapeHtml(proxyImg(movie.poster))}" loading="lazy" alt="${escapeHtml(movie.title)}" onerror="this.style.opacity='0.2'" />
+        <span class="poster-badge">${escapeHtml(movie.type || 'Фильм')}</span>
+        <div class="poster-play">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor"><polygon points="7 4 20 12 7 20 7 4"/></svg>
+        </div>
+      </div>
+      <div class="movie-info">
+        <div class="movie-title">${escapeHtml(movie.title)}</div>
+        <div class="movie-meta">${escapeHtml(movie.misc || movie.year || '')}</div>
+      </div>
+    `;
+    card.addEventListener('click', () => openMovie(movie.url));
+    return card;
+  }
+
+  function renderGrid(items, append = false) {
+    if (!append) movieGrid.innerHTML = '';
+    items.forEach((m) => movieGrid.appendChild(createMovieCard(m)));
+    sectionCount.textContent = loadedItems.length ? `${loadedItems.length} ta` : '';
+  }
+
+  function renderFavs() {
+    const favs = loadFavs();
+    loadedItems = favs;
+    hasNext = false;
+    loadMoreWrap.classList.add('hidden');
+    loader.classList.add('hidden');
+    continueSection.classList.add('hidden');
+
+    if (!favs.length) {
+      movieGrid.innerHTML = '';
+      sectionCount.textContent = '';
+      emptyText.textContent = 'Hozircha saqlangan kinolar yo‘q ❤️';
+      emptyState.classList.remove('hidden');
+      return;
+    }
+
+    emptyState.classList.add('hidden');
+    renderGrid(favs, false);
+  }
+
+  async function loadCatalog({ reset = false } = {}) {
+    if (isLoading) return;
+    if (currentTab === 'favs') {
+      renderFavs();
+      return;
+    }
+
+    if (reset) {
+      currentPage = 1;
+      loadedItems = [];
+      movieGrid.innerHTML = '';
+      emptyState.classList.add('hidden');
+      loadMoreWrap.classList.add('hidden');
+    }
+
+    isLoading = true;
+    loader.classList.remove('hidden');
+    renderContinueWatching();
+
+    try {
+      let res;
+      if (currentQuery) {
+        res = await fetch(`/api/search?q=${encodeURIComponent(currentQuery)}&page=${currentPage}`);
+      } else {
+        const cat = ['new', 'filmy', 'serialy'].includes(currentTab) ? currentTab : 'new';
+        res = await fetch(`/api/movies?category=${encodeURIComponent(cat)}&page=${currentPage}`);
+      }
+
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json();
+      const newItems = data.items || [];
+      loadedItems = reset ? newItems : loadedItems.concat(newItems);
+      hasNext = Boolean(data.hasNext && newItems.length > 0);
+
+      if (loadedItems.length === 0) {
+        emptyText.textContent = currentQuery
+          ? `"${currentQuery}" bo‘yicha hech narsa topilmadi`
+          : 'Kinolar topilmadi';
+        emptyState.classList.remove('hidden');
+      } else {
+        emptyState.classList.add('hidden');
+        renderGrid(newItems, !reset);
+      }
+
+      loadMoreWrap.classList.toggle('hidden', !hasNext);
+    } catch (err) {
+      emptyText.textContent = `Yuklashda xatolik: ${err.message}`;
+      emptyState.classList.remove('hidden');
+    } finally {
+      isLoading = false;
+      loader.classList.add('hidden');
+    }
+  }
+
+  function switchTab(tab) {
+    currentTab = tab;
+    document.querySelectorAll('.nav-item').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.tab === tab);
+    });
+
+    if (tab === 'search') {
+      sectionTitle.textContent = CATEGORY_TITLES.search;
+      searchInput.focus();
+      if (!currentQuery) {
+        movieGrid.innerHTML = '';
+        sectionCount.textContent = '';
+        emptyText.textContent = 'Kino nomini yuqoriga yozib qidiring 🔍';
+        emptyState.classList.remove('hidden');
+        loadMoreWrap.classList.add('hidden');
+        continueSection.classList.add('hidden');
+        return;
+      }
+    } else {
+      if (tab !== 'search') {
+        currentQuery = '';
+        searchInput.value = '';
+        searchClear.classList.add('hidden');
+      }
+      sectionTitle.textContent = CATEGORY_TITLES[tab] || CATEGORY_TITLES.new;
+    }
+
+    loadCatalog({ reset: true });
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }
+
+  function renderSourceChips(detail) {
+    sourceSwitcher.innerHTML = '';
+
+    const sources = [];
+    if (detail.directStream && detail.directStream.proxiedUrl) {
+      sources.push({
+        kind: 'hls',
+        label: '⚡ HD Player (Reklamasiz)',
+        url: detail.directStream.proxiedUrl,
+      });
+    }
+
+    (detail.players || []).forEach((p, idx) => {
+      sources.push({
+        kind: 'iframe',
+        label: p.name || `Pleyer ${idx + 1}`,
+        url: p.url,
+        idx,
+      });
+    });
+
+    if (!sources.length) {
+      sourceSwitcher.innerHTML = '<span style="color:#9aa3b8;font-size:13px;">Player topilmadi</span>';
+      return sources;
+    }
+
+    sources.forEach((src, i) => {
+      const btn = document.createElement('button');
+      btn.className = 'source-chip' + (i === activeSourceIdx ? ' active' : '');
+      btn.textContent = src.label;
+      btn.addEventListener('click', () => {
+        activeSourceIdx = i;
+        sourceSwitcher.querySelectorAll('.source-chip').forEach((c, ci) => {
+          c.classList.toggle('active', ci === i);
+        });
+        if (src.kind === 'hls') {
+          player.playHls(src.url, {
+            url: detail.url,
+            title: detail.title,
+            poster: detail.poster,
+          });
+        } else {
+          player.playIframe(src.url, src.label);
+        }
+      });
+      sourceSwitcher.appendChild(btn);
+    });
+
+    return sources;
+  }
+
+  function selectSource(kind, idx = 0) {
+    if (!activeMovieDetail) return;
+    const chips = sourceSwitcher.querySelectorAll('.source-chip');
+    const hasHls = Boolean(activeMovieDetail.directStream?.proxiedUrl);
+    if (kind === 'hls' && hasHls) {
+      activeSourceIdx = 0;
+      chips[0]?.click();
+    } else if (kind === 'iframe') {
+      const targetChipIdx = hasHls ? idx + 1 : idx;
+      if (chips[targetChipIdx]) {
+        chips[targetChipIdx].click();
+      }
+    }
+  }
+
+  function renderMovieDetails(detail) {
+    const ratings = [];
+    if (detail.imdb) ratings.push(`<span class="rating-pill imdb">IMDb ${escapeHtml(detail.imdb)}</span>`);
+    if (detail.kp) ratings.push(`<span class="rating-pill kp">KP ${escapeHtml(detail.kp)}</span>`);
+
+    const infoRows = Object.entries(detail.info || {})
+      .filter(([k]) => !/рейтинг/i.test(k))
+      .slice(0, 8)
+      .map(
+        ([k, v]) => `<tr><td>${escapeHtml(k)}</td><td>${escapeHtml(v)}</td></tr>`
+      )
+      .join('');
+
+    movieDetails.innerHTML = `
+      <div class="detail-header">
+        <img class="detail-poster" src="${escapeHtml(proxyImg(detail.poster))}" alt="${escapeHtml(detail.title)}" />
+        <div class="detail-meta-col">
+          <div class="detail-title">${escapeHtml(detail.title)}</div>
+          ${detail.altTitle ? `<div class="detail-alt">${escapeHtml(detail.altTitle)}</div>` : ''}
+          ${ratings.length ? `<div class="rating-row">${ratings.join('')}</div>` : ''}
+        </div>
+      </div>
+      ${detail.description ? `<p class="detail-desc">${escapeHtml(detail.description)}</p>` : ''}
+      ${infoRows ? `<table class="info-table">${infoRows}</table>` : ''}
+    `;
+
+    // Related
+    const rel = detail.related || [];
+    if (rel.length) {
+      relatedList.innerHTML = rel
+        .map(
+          (r) => `
+          <div class="continue-card" data-url="${escapeHtml(r.url)}">
+            <div class="continue-poster">
+              <img src="${escapeHtml(proxyImg(r.poster))}" loading="lazy" alt="${escapeHtml(r.title)}" />
+            </div>
+            <div class="continue-title">${escapeHtml(r.title)}</div>
+          </div>
+        `
+        )
+        .join('');
+      relatedList.querySelectorAll('.continue-card').forEach((el) => {
+        el.addEventListener('click', () => openMovie(el.dataset.url));
+      });
+      relatedSection.classList.remove('hidden');
+    } else {
+      relatedSection.classList.add('hidden');
+    }
+  }
+
+  async function openMovie(url) {
+    if (!url) return;
+    modal.classList.remove('hidden');
+    modal.setAttribute('aria-hidden', 'false');
+    document.body.classList.add('modal-open');
+
+    if (tg?.BackButton) {
+      try {
+        tg.BackButton.show();
+      } catch {}
+    }
+
+    modalTitle.textContent = 'Yuklanmoqda...';
+    modalSubtitle.textContent = '';
+    movieDetails.innerHTML = '';
+    sourceSwitcher.innerHTML = '';
+    relatedSection.classList.add('hidden');
+    player.destroy();
+    player.setLoading(true, 'Kino ma’lumotlari olinmoqda...');
+
+    try {
+      const res = await fetch(`/api/movie?url=${encodeURIComponent(url)}`);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const detail = await res.json();
+      activeMovieDetail = detail;
+      activeSourceIdx = 0;
+
+      modalTitle.textContent = detail.title;
+      modalSubtitle.textContent = detail.altTitle || detail.info?.['Дата выхода'] || '';
+      updateFavButton();
+      renderMovieDetails(detail);
+
+      const sources = renderSourceChips(detail);
+      if (sources.length > 0) {
+        if (sources[0].kind === 'hls') {
+          player.playHls(sources[0].url, {
+            url: detail.url,
+            title: detail.title,
+            poster: detail.poster,
+          });
+        } else {
+          player.playIframe(sources[0].url, sources[0].label);
+        }
+      } else {
+        player.showError('Ushbu kino uchun player topilmadi.');
+      }
+    } catch (err) {
+      modalTitle.textContent = 'Xatolik';
+      player.showError(`Yuklab bo‘lmadi: ${err.message}`);
+    }
+  }
+
+  function closeModal() {
+    player.destroy();
+    modal.classList.add('hidden');
+    modal.setAttribute('aria-hidden', 'true');
+    document.body.classList.remove('modal-open');
+    if (tg?.BackButton) {
+      try {
+        tg.BackButton.hide();
+      } catch {}
+    }
+    renderContinueWatching();
+  }
+
+  // Event bindings
+  document.querySelectorAll('.nav-item').forEach((btn) => {
+    btn.addEventListener('click', () => switchTab(btn.dataset.tab));
+  });
+
+  modalBack.addEventListener('click', closeModal);
+  if (tg?.BackButton) {
+    tg.BackButton.onClick(() => {
+      if (!modal.classList.contains('hidden')) closeModal();
+    });
+  }
+
+  btnFav.addEventListener('click', () => {
+    if (activeMovieDetail) {
+      toggleFav({
+        url: activeMovieDetail.url,
+        title: activeMovieDetail.title,
+        poster: activeMovieDetail.poster,
+        type: 'Фильм',
+        misc: activeMovieDetail.info?.['Дата выхода'] || '',
+      });
+    }
+  });
+
+  btnLoadMore.addEventListener('click', () => {
+    if (hasNext && !isLoading) {
+      currentPage += 1;
+      loadCatalog({ reset: false });
+    }
+  });
+
+  btnRefresh.addEventListener('click', () => loadCatalog({ reset: true }));
+
+  btnClearHistory.addEventListener('click', () => {
+    if (window.clearWatchHistory) window.clearWatchHistory();
+    renderContinueWatching();
+  });
+
+  let searchTimer = null;
+  searchInput.addEventListener('input', () => {
+    const val = searchInput.value.trim();
+    searchClear.classList.toggle('hidden', !val);
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(() => {
+      currentQuery = val;
+      if (val) {
+        sectionTitle.textContent = `🔍 "${val}"`;
+        loadCatalog({ reset: true });
+      } else {
+        switchTab(currentTab === 'search' ? 'new' : currentTab);
+      }
+    }, 450);
+  });
+
+  searchInput.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      clearTimeout(searchTimer);
+      const val = searchInput.value.trim();
+      if (val) {
+        currentQuery = val;
+        sectionTitle.textContent = `🔍 "${val}"`;
+        searchInput.blur();
+        loadCatalog({ reset: true });
+      }
+    }
+  });
+
+  searchClear.addEventListener('click', () => {
+    searchInput.value = '';
+    currentQuery = '';
+    searchClear.classList.add('hidden');
+    switchTab('new');
+  });
+
+  // Initial load + deep-link support (?movie=... or ?cat=...)
+  const params = new URLSearchParams(window.location.search);
+  const initialCat = params.get('cat');
+  const initialMovie = params.get('movie');
+
+  if (initialCat && ['new', 'filmy', 'serialy'].includes(initialCat)) {
+    switchTab(initialCat);
+  } else {
+    loadCatalog({ reset: true });
+  }
+
+  if (initialMovie) {
+    setTimeout(() => openMovie(initialMovie), 150);
+  }
+})();
