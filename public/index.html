@@ -6,7 +6,7 @@
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <meta name="theme-color" content="#090a0f" />
-  <title>HDRezka Cinema</title>
+  <title>ISOP Cinema</title>
   <script src="https://telegram.org/js/telegram-web-app.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/hls.js@1.5.18/dist/hls.min.js"></script>
   <link rel="stylesheet" href="/styles.css" />
@@ -17,7 +17,7 @@
     <header class="topbar" id="topbar">
       <div class="topbar-brand">
         <span class="brand-dot"></span>
-        <span class="brand-name">HDRezka <small>Cinema</small></span>
+        <span class="brand-name">ISOP <small>Cinema</small></span>
       </div>
       <div class="topbar-actions">
         <button class="icon-btn" id="btn-refresh" aria-label="Yangilash" title="Yangilash">
@@ -227,6 +227,9 @@
           <!-- Popover Menu for Quality / Speed / Audio -->
           <div id="player-popover" class="player-popover hidden"></div>
         </div>
+
+        <!-- Series Seasons / Episodes Bar -->
+        <div id="episodes-bar" class="episodes-bar hidden"></div>
 
         <!-- Source / Player Switcher Chips -->
         <div id="source-switcher" class="source-switcher"></div>
