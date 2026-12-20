@@ -1,6 +1,13 @@
 const fs = require('fs');
 const path = require('path');
 const cheerio = require('cheerio');
+const {
+  GENRE_MAP,
+  matchesYearFilter,
+  fetchGlobalCatalogPage,
+  searchGlobalMovies,
+  getGlobalMovieDetails,
+} = require('./globalCatalog');
 
 const BASE_URL = (process.env.SOURCE_BASE || 'https://hdrezka.film').replace(/\/+$/, '');
 const CATALOG_PATH = path.join(__dirname, '..', 'data', 'catalog.json');
@@ -19,7 +26,7 @@ function getCache(key) {
   return entry.data;
 }
 function setCache(key, data, ttlMs = 5 * 60 * 1000) {
-  if (cache.size > 200) {
+  if (cache.size > 300) {
     const firstKey = cache.keys().next().value;
     cache.delete(firstKey);
   }
@@ -53,6 +60,7 @@ function absolutize(url, base = BASE_URL) {
 
 function normalizeSourceUrl(url) {
   if (!url) return '';
+  if (String(url).startsWith('imdb:')) return String(url);
   try {
     const parsed = new URL(absolutize(url));
     if (/(^|\.)hdrezka\.(inc|film|ag|co|me)$/i.test(parsed.hostname)) {
@@ -67,6 +75,28 @@ function normalizeSourceUrl(url) {
 function extractIdFromUrl(url) {
   const m = String(url || '').match(/\/(\d+)-/);
   return m ? m[1] : '';
+}
+
+function dedupeKey(item) {
+  const normTitle = String(item?.title || '')
+    .toLowerCase()
+    .replace(/[^a-zа-яё0-9]+/gi, '');
+  const yr = String(item?.year || '').slice(0, 4);
+  return `${normTitle}|${yr}`;
+}
+
+function dedupeItems(items) {
+  const seen = new Set();
+  const out = [];
+  for (const item of items) {
+    if (!item || !item.url || !item.title) continue;
+    const key = dedupeKey(item);
+    if (seen.has(key) || seen.has(item.url)) continue;
+    seen.add(key);
+    seen.add(item.url);
+    out.push(item);
+  }
+  return out;
 }
 
 async function fetchHtml(url, referer = BASE_URL + '/', retries = 2) {
@@ -93,7 +123,6 @@ async function fetchHtml(url, referer = BASE_URL + '/', retries = 2) {
       });
       if (res.ok) return res.text();
       lastErr = new Error(`HTTP ${res.status}`);
-      // Retry only on transient server/rate errors
       if (![429, 502, 503, 504].includes(res.status) || attempt === retries) {
         throw lastErr;
       }
@@ -107,9 +136,6 @@ async function fetchHtml(url, referer = BASE_URL + '/', retries = 2) {
   throw lastErr;
 }
 
-/**
- * Extract a balanced JSON array starting at the first '[' after `keyRegex`.
- */
 function extractJsonArrayAfterKey(text, keyRegex) {
   const match = keyRegex.exec(text);
   if (!match) return null;
@@ -145,41 +171,6 @@ function extractJsonArrayAfterKey(text, keyRegex) {
   return null;
 }
 
-function parseRssFeed(xml) {
-  const $ = cheerio.load(xml, { xmlMode: true });
-  const items = [];
-
-  $('item').each((_, el) => {
-    const $el = $(el);
-    const title = $el.find('title').first().text().trim();
-    const rawLink = $el.find('link').first().text().trim() || $el.find('guid').first().text().trim();
-    const url = normalizeSourceUrl(rawLink);
-    const catText = $el.find('category').first().text().trim();
-    const yearMatch = catText.match(/\b(19|20)\d{2}\b/);
-    const year = yearMatch ? yearMatch[0] : '';
-    const id = extractIdFromUrl(url);
-
-    let type = 'Фильм';
-    if (/сериал/i.test(catText)) type = 'Сериал';
-    else if (/мульт/i.test(catText)) type = 'Мультфильм';
-    else if (/аниме/i.test(catText)) type = 'Аниме';
-
-    if (url && title) {
-      items.push({
-        id,
-        title,
-        url,
-        poster: '',
-        type,
-        misc: catText,
-        year,
-      });
-    }
-  });
-
-  return { items, hasNext: false, source: 'rss' };
-}
-
 function parseListPage(html) {
   const $ = cheerio.load(html);
   const items = [];
@@ -207,27 +198,76 @@ function parseListPage(html) {
     $('.pagination a:contains("→"), .b-navigation a.next, a[rel="next"]').length > 0 ||
     $('.b-navigation__next').length > 0 ||
     $('.nav_ext').length > 0 ||
-    items.length >= 16;
+    items.length >= 10;
 
   return { items, hasNext };
 }
 
-function getCatalogMovies(category, page, pageSize = 15) {
-  const catalog = loadCatalog();
-  if (!catalog || !catalog.categories) return null;
-  const list = catalog.categories[category] || catalog.categories.new || [];
-  if (!list.length) return null;
-  const start = (page - 1) * pageSize;
-  const items = list.slice(start, start + pageSize);
-  const hasNext = start + pageSize < list.length;
-  return { category, page, items, hasNext, source: 'catalog' };
+function parseRatingNum(val) {
+  const m = String(val || '').match(/(\d+(?:\.\d+)?)/);
+  return m ? parseFloat(m[1]) : 0;
 }
 
-function searchCatalog(query, page, pageSize = 15) {
+function filterAndSortLocal({ category = 'new', genre = '', year = '', sort = 'newest' } = {}) {
   const catalog = loadCatalog();
-  if (!catalog) return null;
+  if (!catalog || !catalog.categories) return [];
+
+  const details = catalog.details || {};
+  let pool = [];
+
+  if (category === 'top') {
+    const seen = new Set();
+    for (const list of Object.values(catalog.categories)) {
+      for (const item of list || []) {
+        if (!item?.url || seen.has(item.url)) continue;
+        seen.add(item.url);
+        pool.push(item);
+      }
+    }
+  } else {
+    pool = (catalog.categories[category] || []).slice();
+  }
+
+  const gInfo = genre && GENRE_MAP[genre] ? GENRE_MAP[genre] : null;
+  if (gInfo) {
+    const ruKey = gInfo.ru.toLowerCase();
+    const enKey = gInfo.en.toLowerCase();
+    pool = pool.filter((item) => {
+      const d = details[item.url] || {};
+      const hay = [item.genres, item.misc, d.info?.['Жанр']].filter(Boolean).join(' ').toLowerCase();
+      return hay.includes(ruKey) || hay.includes(enKey);
+    });
+  }
+
+  if (year) {
+    pool = pool.filter((item) => {
+      const d = details[item.url] || {};
+      return matchesYearFilter(item.year || item.misc || d.info?.['Дата выхода'], year);
+    });
+  }
+
+  if (sort === 'rating' || category === 'top') {
+    pool.sort((a, b) => {
+      const ra = parseRatingNum(a.rating || details[a.url]?.imdb || details[a.url]?.kp);
+      const rb = parseRatingNum(b.rating || details[b.url]?.imdb || details[b.url]?.kp);
+      return rb - ra;
+    });
+  } else if (sort === 'year') {
+    pool.sort((a, b) => {
+      const ya = parseInt(String(a.year || '0').slice(0, 4), 10) || 0;
+      const yb = parseInt(String(b.year || '0').slice(0, 4), 10) || 0;
+      return yb - ya;
+    });
+  }
+
+  return pool;
+}
+
+function searchCatalogLocal(query) {
+  const catalog = loadCatalog();
+  if (!catalog) return [];
   const q = String(query || '').trim().toLowerCase();
-  if (!q) return { query: '', page: 1, items: [], hasNext: false };
+  if (!q) return [];
 
   const seen = new Set();
   const pool = [];
@@ -241,23 +281,14 @@ function searchCatalog(query, page, pageSize = 15) {
   }
   const details = catalog.details || {};
 
-  const matched = pool.filter((item) => {
+  return pool.filter((item) => {
     const d = details[item.url] || {};
-    const hay = [item.title, item.misc, item.type, d.altTitle, d.description]
+    const hay = [item.title, item.misc, item.genres, item.type, d.altTitle, d.description]
       .filter(Boolean)
       .join(' ')
       .toLowerCase();
     return hay.includes(q);
   });
-
-  const start = (page - 1) * pageSize;
-  return {
-    query: query.trim(),
-    page,
-    items: matched.slice(start, start + pageSize),
-    hasNext: start + pageSize < matched.length,
-    source: 'catalog',
-  };
 }
 
 function findCatalogDetail(safeUrl) {
@@ -265,7 +296,6 @@ function findCatalogDetail(safeUrl) {
   if (!catalog || !catalog.details) return null;
   if (catalog.details[safeUrl]) return catalog.details[safeUrl];
 
-  // Match by normalized pathname or numeric ID
   const targetId = extractIdFromUrl(safeUrl);
   let targetPath = '';
   try {
@@ -280,105 +310,127 @@ function findCatalogDetail(safeUrl) {
 }
 
 /**
- * Fetch movies list from category (default: 'new' => /new/)
+ * Fetch movies list from category with genre/year/sort filters & seamless unlimited pagination.
+ * Pass `localOnly: true` (used by scripts/syncCatalog.js) to scrape only the source HTML pages.
  */
-async function getMovies({ category = 'new', page = 1 } = {}) {
+async function getMovies({
+  category = 'new',
+  page = 1,
+  genre = '',
+  year = '',
+  sort = 'newest',
+  localOnly = false,
+} = {}) {
   const safePage = Math.max(1, parseInt(page, 10) || 1);
-  const categoryPaths = {
-    new: '/new/',
-    filmy: '/filmy/',
-    serialy: '/serialy/',
-    multfilmy: '/multfilmy/',
-    anime: '/anime/',
-  };
-  const basePath = categoryPaths[category] || '/new/';
-  const targetUrl =
-    safePage === 1 ? `${BASE_URL}${basePath}` : `${BASE_URL}${basePath}page/${safePage}/`;
+  const pageSize = 16;
 
-  const cacheKey = `list:${category}:${safePage}`;
-  const cached = getCache(cacheKey);
-  if (cached) return cached;
-
-  try {
+  if (localOnly) {
+    const categoryPaths = {
+      new: '/new/',
+      filmy: '/filmy/',
+      serialy: '/serialy/',
+      multfilmy: '/multfilmy/',
+      anime: '/anime/',
+    };
+    const basePath = categoryPaths[category] || '/new/';
+    const targetUrl =
+      safePage === 1 ? `${BASE_URL}${basePath}` : `${BASE_URL}${basePath}page/${safePage}/`;
     const html = await fetchHtml(targetUrl);
-    const result = {
+    return {
       category,
       page: safePage,
       ...parseListPage(html),
     };
+  }
+
+  const cacheKey = `list:${category}:${safePage}:${genre}:${year}:${sort}`;
+  const cached = getCache(cacheKey);
+  if (cached) return cached;
+
+  const localMatched = filterAndSortLocal({ category, genre, year, sort });
+  const totalLocal = localMatched.length;
+  const start = (safePage - 1) * pageSize;
+  let items = localMatched.slice(start, start + pageSize);
+
+  // If local snapshot fills the page, return immediately with hasNext: true (global catalog continues seamlessly!)
+  if (items.length >= 12) {
+    const result = {
+      category,
+      page: safePage,
+      genre,
+      year,
+      sort,
+      items,
+      hasNext: true,
+      source: 'catalog',
+    };
     setCache(cacheKey, result, 5 * 60 * 1000);
     return result;
-  } catch (err) {
-    // Fallback 1: bundled catalog snapshot (has posters + metadata + datavex player IDs!)
-    const fromCatalog = getCatalogMovies(category, safePage);
-    if (fromCatalog && fromCatalog.items.length > 0) {
-      console.warn(`[scraper] Live list unavailable (${err.message}), using catalog snapshot for ${category} p${safePage}`);
-      setCache(cacheKey, fromCatalog, 2 * 60 * 1000);
-      return fromCatalog;
-    }
-
-    // Fallback 2: RSS feed for page 1
-    if (safePage === 1) {
-      try {
-        const rssUrl = `${BASE_URL}${basePath}rss.xml`;
-        const rssXml = await fetchHtml(rssUrl);
-        const rssResult = {
-          category,
-          page: 1,
-          ...parseRssFeed(rssXml),
-        };
-        if (rssResult.items.length > 0) {
-          setCache(cacheKey, rssResult, 5 * 60 * 1000);
-          return rssResult;
-        }
-      } catch (rssErr) {
-        console.warn('[scraper] RSS fallback also failed:', rssErr.message);
-      }
-    }
-
-    throw new Error('Ma’lumotlarni yuklab bo‘lmadi, birozdan so‘ng qayta urinib ko‘ring.');
   }
+
+  // Otherwise supplement / continue seamlessly from live global Cinemeta + datavex catalog
+  const globalSkip = Math.max(0, start - totalLocal);
+  const globalRes = await fetchGlobalCatalogPage({
+    category,
+    genre,
+    year,
+    sort,
+    skip: globalSkip,
+    limit: pageSize,
+  });
+
+  items = dedupeItems(items.concat(globalRes.items || [])).slice(0, pageSize);
+
+  const result = {
+    category,
+    page: safePage,
+    genre,
+    year,
+    sort,
+    items,
+    hasNext: Boolean(globalRes.hasNext && items.length > 0),
+    source: items.some((i) => String(i.url).startsWith('imdb:')) ? 'hybrid' : 'catalog',
+  };
+  setCache(cacheKey, result, 5 * 60 * 1000);
+  return result;
 }
 
 /**
- * Search movies
+ * Search movies across BOTH local snapshot AND global IMDb/Cinemeta (Russian & English!)
  */
 async function searchMovies(query, page = 1) {
   const q = String(query || '').trim();
   if (!q) return { query: '', page: 1, items: [], hasNext: false };
 
   const safePage = Math.max(1, parseInt(page, 10) || 1);
+  const pageSize = 16;
   const cacheKey = `search:${q.toLowerCase()}:${safePage}`;
   const cached = getCache(cacheKey);
   if (cached) return cached;
 
-  try {
-    const params = new URLSearchParams({
-      do: 'search',
-      subaction: 'search',
-      story: q,
-      search_start: String(safePage),
-      full_search: '0',
-      result_from: String((safePage - 1) * 16 + 1),
-    });
-    const url = `${BASE_URL}/index.php?${params.toString()}`;
-    const html = await fetchHtml(url);
-    const result = {
-      query: q,
-      page: safePage,
-      ...parseListPage(html),
-    };
-    setCache(cacheKey, result, 3 * 60 * 1000);
-    return result;
-  } catch (err) {
-    console.warn(`[scraper] Live search unavailable (${err.message}), searching catalog snapshot`);
-    const fromCatalog = searchCatalog(q, safePage);
-    if (fromCatalog) {
-      setCache(cacheKey, fromCatalog, 60 * 1000);
-      return fromCatalog;
-    }
-    throw new Error('Qidiruvda vaqtinchalik xatolik, birozdan so‘ng qayta urinib ko‘ring.');
+  const localAll = searchCatalogLocal(q);
+  const start = (safePage - 1) * pageSize;
+  const localSlice = localAll.slice(start, start + pageSize);
+
+  let globalRes = { items: [], hasNext: false };
+  if (localSlice.length < pageSize) {
+    globalRes = await searchGlobalMovies(q, safePage, pageSize);
   }
+
+  const combined = dedupeItems(localSlice.concat(globalRes.items || [])).slice(0, pageSize);
+  const hasNext = Boolean(
+    localAll.length > start + pageSize || globalRes.hasNext || combined.length >= pageSize
+  );
+
+  const result = {
+    query: q,
+    page: safePage,
+    items: combined,
+    hasNext,
+    source: 'hybrid',
+  };
+  setCache(cacheKey, result, 3 * 60 * 1000);
+  return result;
 }
 
 /**
@@ -388,15 +440,14 @@ async function extractDatavexStream(embedUrl) {
   try {
     const html = await fetchHtml(embedUrl, BASE_URL + '/');
 
-    // Single movie HLS URL
     let hlsUrl = '';
-    const hlsMatch = html.match(/source\s*:\s*\{[\s\S]*?hls\s*:\s*["'](https?:\/\/[^"']+\.m3u8[^"']*)["']/i)
-      || html.match(/hls\s*:\s*["'](https?:\/\/[^"']+\.m3u8[^"']*)["']/i);
+    const hlsMatch =
+      html.match(/source\s*:\s*\{[\s\S]*?hls\s*:\s*["'](https?:\/\/[^"']+\.m3u8[^"']*)["']/i) ||
+      html.match(/hls\s*:\s*["'](https?:\/\/[^"']+\.m3u8[^"']*)["']/i);
     if (hlsMatch) {
       hlsUrl = hlsMatch[1].replace(/\\\//g, '/');
     }
 
-    // Audio track names (movie)
     let audioNames = [];
     const audioMatch = html.match(/audio\s*:\s*\{[^}]*names\s*:\s*(\[[^\]]*\])/i);
     if (audioMatch) {
@@ -405,7 +456,6 @@ async function extractDatavexStream(embedUrl) {
       } catch (_) {}
     }
 
-    // Series seasons/episodes playlist
     let seasons = null;
     const rawSeasons = extractJsonArrayAfterKey(html, /seasons\s*:\s*\[/);
     if (Array.isArray(rawSeasons) && rawSeasons.length > 0) {
@@ -426,7 +476,6 @@ async function extractDatavexStream(embedUrl) {
       if (!seasons.length) seasons = null;
     }
 
-    // For series, default hlsUrl to the first episode
     if (!hlsUrl && seasons && seasons[0]?.episodes[0]?.hlsUrl) {
       hlsUrl = seasons[0].episodes[0].hlsUrl;
     }
@@ -543,10 +592,23 @@ function parseDetailPage(html, safeUrl) {
 }
 
 /**
- * Fetch detailed movie page + player tabs + direct HLS stream (when available)
+ * Fetch detailed movie page + player tabs + direct HLS stream (supports both catalog & imdb: specs)
  */
 async function getMovieDetails(movieUrl, { skipStream = false } = {}) {
-  const safeUrl = normalizeSourceUrl(movieUrl);
+  const rawUrl = String(movieUrl || '').trim();
+  if (rawUrl.startsWith('imdb:')) {
+    const cacheKey = `detail:${rawUrl}`;
+    const cached = getCache(cacheKey);
+    if (cached) return cached;
+
+    const baseData = await getGlobalMovieDetails(rawUrl);
+    // Phone client extracts the direct HLS stream right from api.datavex.ws without server rate-limits/geo-block
+    const data = { ...baseData, directStream: null };
+    setCache(cacheKey, data, 30 * 60 * 1000);
+    return data;
+  }
+
+  const safeUrl = normalizeSourceUrl(rawUrl);
   if (!safeUrl.startsWith(BASE_URL)) {
     throw new Error('Noto‘g‘ri havola');
   }
@@ -556,19 +618,30 @@ async function getMovieDetails(movieUrl, { skipStream = false } = {}) {
   if (cached) return cached;
 
   let baseData = null;
-  try {
-    const html = await fetchHtml(safeUrl);
-    baseData = parseDetailPage(html, safeUrl);
-  } catch (err) {
-    console.warn(`[scraper] Live detail unavailable (${err.message}), checking catalog snapshot`);
+  if (!skipStream) {
     const cachedDetail = findCatalogDetail(safeUrl);
     if (cachedDetail) {
       baseData = {
         ...cachedDetail,
         players: (cachedDetail.players || []).map((p) => ({ ...p })),
       };
-    } else {
-      throw new Error('Kino ma’lumotlarini yuklab bo‘lmadi, birozdan so‘ng qayta urinib ko‘ring.');
+    }
+  }
+
+  if (!baseData) {
+    try {
+      const html = await fetchHtml(safeUrl);
+      baseData = parseDetailPage(html, safeUrl);
+    } catch (err) {
+      const cachedDetail = findCatalogDetail(safeUrl);
+      if (cachedDetail) {
+        baseData = {
+          ...cachedDetail,
+          players: (cachedDetail.players || []).map((p) => ({ ...p })),
+        };
+      } else {
+        throw new Error('Kino ma’lumotlarini yuklab bo‘lmadi, birozdan so‘ng qayta urinib ko‘ring.');
+      }
     }
   }
 
@@ -577,7 +650,6 @@ async function getMovieDetails(movieUrl, { skipStream = false } = {}) {
     directStream = await resolveDirectStream(baseData.players);
   }
 
-  // Never leak third-party ad-filled iframe URLs when an ad-free direct HLS stream exists
   const players = directStream
     ? (baseData.players || []).filter((p) => p && p.url && p.url.includes('datavex.ws'))
     : baseData.players || [];
